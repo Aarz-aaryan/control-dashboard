@@ -13,10 +13,11 @@ Nothing here sends, moves, labels or deletes mail. The adapter is only ever aske
 for messages, so a poll cannot change a mailbox. HTTPS links alone reach the tab;
 the display layer drops any other scheme.
 """
+import fcntl
 import json
 import os
 import re
-import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
@@ -100,13 +101,20 @@ _APPLICATION_INVITE = re.compile(
 
 _DOMAIN = re.compile(r"[a-z0-9.-]+$")
 
-_lock = threading.Lock()
-
-
 def checkpoint_path(data_dir=None):
     directory = os.path.expanduser(
         data_dir or os.environ.get(fellowships.DATA_DIR_ENV) or fellowships.DEFAULT_DATA_DIR)
     return os.path.join(directory, CHECKPOINT_FILE)
+
+
+@contextmanager
+def intake_lock(data_dir=None):
+    """Serialize dashboard mail/status writes with the scheduled poll process."""
+    path = checkpoint_path(data_dir) + '.lock'
+    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+    with open(path, 'a', encoding='utf-8') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
 
 
 def load_checkpoint(data_dir=None):
@@ -131,13 +139,13 @@ def seed_checkpoint(cursor, message_id=None, data_dir=None):
         raise ValueError("a checkpoint cursor must be a timestamp")
     if message_id is not None and (not isinstance(message_id, str) or not message_id.strip()):
         raise ValueError("a checkpoint must name its anchor message")
-    with _lock:
+    with intake_lock(data_dir):
         current = load_checkpoint(data_dir)
         if current["cursor"] is not None:
             return current
-        messages = {}
+        messages = current["messages"]
         if message_id is not None:
-            messages[message_id] = {"received_at": cursor, "outcome": "skipped"}
+            messages.setdefault(message_id, {"received_at": cursor, "outcome": "skipped"})
         seeded = {"cursor": cursor, "messages": messages}
         _write(checkpoint_path(data_dir), seeded)
         return seeded
@@ -153,31 +161,50 @@ def run_intake(adapter, data_dir=None, now=None, classifier=None):
     has no clear local outcome. It receives only the redacted subject and body.
     """
     moment = now or datetime.now(timezone.utc)
-    with _lock:
+    with intake_lock(data_dir):
         checkpoint = load_checkpoint(data_dir)
         messages = adapter.fetch_messages(since=checkpoint["cursor"])
-        items = _visible_items(moment, data_dir)
-        results = []
-        cursor = checkpoint["cursor"]
-        for message in _ordered(messages):
-            identifier = message["id"]
-            received_at = message["received_at"]
+        return _process(messages, checkpoint, moment, data_dir, classifier)
+
+
+def run_history(adapter, opportunity, subject, data_dir=None, classifier=None):
+    """Process one subject search without seeding or advancing the poll cursor."""
+    messages = adapter.find_past_messages(subject)
+    with intake_lock(data_dir):
+        return _process(messages, load_checkpoint(data_dir), datetime.now(timezone.utc),
+                        data_dir, classifier, scope=opportunity)
+
+
+def _process(messages, checkpoint, moment, data_dir, classifier, scope=None):
+    items = _visible_items(moment, data_dir)
+    results = []
+    duplicates = 0
+    cursor = checkpoint["cursor"]
+    seen = checkpoint["messages"]
+    changed = False
+    for message in _ordered(messages):
+        identifier = message["id"]
+        received_at = message["received_at"]
+        if scope is None:
             cursor = received_at if cursor is None else max(cursor, received_at)
-            if identifier in checkpoint["messages"]:
-                continue
-            result = _handle(message, items, moment, data_dir, classifier)
-            results.append(result)
-            checkpoint["messages"][identifier] = {
-                "received_at": received_at,
-                "outcome": result["outcome"],
-            }
-        if results:
-            _write(checkpoint_path(data_dir), {"cursor": cursor,
-                                               "messages": checkpoint["messages"]})
-        return {"checked_at": moment.isoformat(), "results": results}
+        # The bootstrap anchor was not processed. Only an explicit search can recover it.
+        if identifier in seen and (scope is None or seen[identifier]["outcome"] != "skipped"):
+            duplicates += 1
+            continue
+        result = _handle(message, items, moment, data_dir, classifier, scope)
+        results.append(result)
+        if scope is None or scope in result["opportunities"]:
+            seen[identifier] = {"received_at": received_at, "outcome": result["outcome"]}
+            changed = True
+    if changed or cursor != checkpoint["cursor"]:
+        _write(checkpoint_path(data_dir), {"cursor": cursor, "messages": seen})
+    report = {"checked_at": moment.isoformat(), "results": results}
+    if scope is not None:
+        report["duplicates"] = duplicates
+    return report
 
 
-def _handle(message, items, moment, data_dir, classifier=None):
+def _handle(message, items, moment, data_dir, classifier=None, scope=None):
     identifier = message["id"]
     statements = _statements(message)
     relevant = _stated(_APPLICATION, [_APPLICATION_INVITE.sub("", text) for text in statements])
@@ -188,7 +215,7 @@ def _handle(message, items, moment, data_dir, classifier=None):
     if not (reply or receipt or relevant):
         return {"message_id": identifier, "outcome": "ignored", "opportunities": []}
     candidates = _candidates(items, _sender_domain(message.get("sender")))
-    if not candidates:
+    if not candidates or (scope is not None and scope not in candidates):
         return {"message_id": identifier, "outcome": "unmatched", "opportunities": []}
     kind = fellowships_review.UNCLEAR
     if reply:
@@ -202,8 +229,11 @@ def _handle(message, items, moment, data_dir, classifier=None):
         fellowships_review.hold(message, candidates, kind, suggestion=suggestion, data_dir=data_dir)
         return {"message_id": identifier, "outcome": "ambiguous", "opportunities": candidates}
     opportunity = candidates[0]
-    recorded = next((item["application"] for item in items if item["id"] == opportunity), None)
-    if recorded and recorded.get("source") == fellowships_status.MANUAL:
+    recorded = fellowships_status.load_status(data_dir).get(opportunity, {})
+    current_receipt = recorded.get("receipt", {})
+    if (recorded.get("source") == fellowships_status.MANUAL
+            or (scope is not None and (reply or recorded.get("status") == fellowships_status.APPLIED)
+                and current_receipt.get("received_at", "") > message["received_at"])):
         return {"message_id": identifier, "outcome": "preserved", "opportunities": candidates}
     if reply:
         fellowships_status.set_status(
@@ -219,8 +249,8 @@ def _handle(message, items, moment, data_dir, classifier=None):
 
 
 def _visible_items(now, data_dir):
-    """Return the open and later entries, with their recorded status attached."""
-    payload = fellowships_status.attach_status(fellowships.load_shortlist(now=now), data_dir)
+    """Return the open and later entries used for sender matching."""
+    payload = fellowships.load_shortlist(now=now, data_dir=data_dir)
     items = []
     for bucket in ("open", "later"):
         items.extend(payload.get(bucket) or [])

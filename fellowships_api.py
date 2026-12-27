@@ -1,17 +1,21 @@
 """Fellowships shortlist API with cached reads and application and review writes."""
 import json
+import os
 import threading
 import time
 
 import fellowships
+import fellowships_mail
+import fellowships_mail_proton as proton
 import fellowships_review
 import fellowships_status
 
 SHORTLIST_PATH = "/api/fellowships/shortlist"
 STATUS_PATH = "/api/fellowships/status"
 REVIEW_PATH = "/api/fellowships/review"
+HISTORY_PATH = "/api/fellowships/history"
 SOURCES = {SHORTLIST_PATH: (None, 60)}
-POST_PATHS = {STATUS_PATH, REVIEW_PATH}
+POST_PATHS = {STATUS_PATH, REVIEW_PATH, HISTORY_PATH}
 MAX_BODY = 4096
 
 _lock = threading.Lock()
@@ -38,16 +42,58 @@ def serve_post(handler, path):
         return _fail(handler, 400, "request body must be a JSON object")
     if path == REVIEW_PATH:
         return _serve_review(handler, body)
+    if path == HISTORY_PATH:
+        return _serve_history(handler, body)
     identifier = body.get("id")
-    if identifier not in visible_ids():
+    if not isinstance(identifier, str) or identifier not in visible_ids():
         return _fail(handler, 400, "unknown opportunity: " + str(identifier))
     try:
-        entry = fellowships_status.set_status(identifier, body.get("status"))
+        with fellowships_mail.intake_lock():
+            entry = fellowships_status.set_status(identifier, body.get("status"))
     except ValueError as error:
         return _fail(handler, 400, str(error))
     invalidate()
     response = {"ok": True, "id": identifier, "application": entry}
     handler._json(200, json.dumps(response).encode("utf-8"))
+
+
+def _serve_history(handler, body):
+    """Accept an intake id only. The private source controls the search phrase."""
+    identifier = body.get("id")
+    if set(body) != {"id"} or not isinstance(identifier, str) or not identifier.strip():
+        return _fail(handler, 400, "History lookup requires one opportunity id and no search terms.")
+    item = next((item for item in _items(fellowships.load_shortlist())
+                 if item["id"] == identifier), None)
+    if item is None:
+        return _fail(handler, 400, "Unknown opportunity.")
+    session = _history_session()
+    subject = item["mail_history_subject"]
+    if not session or not subject:
+        return _fail(handler, 409, "Past email lookup is not configured for this intake.")
+    try:
+        label = os.environ.get(proton.LABEL_ENV) or proton.DEFAULT_LABEL
+        adapter = proton.ProtonInbox(proton.proton_client(session), label=label)
+        report = fellowships_mail.run_history(adapter, identifier, subject)
+    except Exception:
+        # Provider errors can contain private mailbox details. Do not return them.
+        return _fail(handler, 502, "Past email lookup did not complete. Refresh the shortlist before retrying.")
+    finally:
+        invalidate()
+    outcomes = [result["outcome"] for result in report["results"]]
+    response = {"ok": True, "matched": len(outcomes) + report["duplicates"],
+                "updated": outcomes.count("applied") + outcomes.count("replied"),
+                "review": outcomes.count("ambiguous"), "preserved": outcomes.count("preserved"),
+                "duplicates": report["duplicates"]}
+    return handler._json(200, json.dumps(response).encode("utf-8"))
+
+
+def _history_session():
+    # An implicit ProtonLite default session is not an opt-in for dashboard history.
+    return os.environ.get(proton.SESSION_ENV, "").strip()
+
+
+def _items(payload):
+    return payload["open"] + payload["later"]
 
 
 def _serve_review(handler, body):
@@ -63,9 +109,11 @@ def _serve_review(handler, body):
             opportunity = body.get("opportunity")
             if not isinstance(opportunity, str) or opportunity not in visible_ids():
                 return _fail(handler, 400, "unknown opportunity")
-            record = fellowships_review.link(message_id, opportunity)
+            with fellowships_mail.intake_lock():
+                record = fellowships_review.link(message_id, opportunity)
         else:
-            record = fellowships_review.dismiss(message_id)
+            with fellowships_mail.intake_lock():
+                record = fellowships_review.dismiss(message_id)
     except ValueError as error:
         return _fail(handler, 400, str(error))
     invalidate()
@@ -75,7 +123,7 @@ def _serve_review(handler, body):
 
 def visible_ids():
     """Identifiers the tab can offer, so a write cannot invent an entry."""
-    return {item["id"] for bucket in ("open", "later") for item in _payload()[bucket]}
+    return {item["id"] for item in _items(_payload())}
 
 
 def _serve(handler, path):
@@ -90,6 +138,9 @@ def _payload():
     if not cached or now - cached["fetched_at"] >= ttl:
         payload = fellowships_review.attach_review(
             fellowships_status.attach_status(fellowships.load_shortlist()))
+        enabled = bool(_history_session())
+        for item in _items(payload):
+            item["history_available"] = bool(item.pop("mail_history_subject")) and enabled
         cached = {"payload": payload, "fetched_at": now}
         with _lock:
             _cache[SHORTLIST_PATH] = cached

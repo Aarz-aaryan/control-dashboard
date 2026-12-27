@@ -380,6 +380,20 @@ A systemd timer works the same way: one `Type=oneshot` service with that command
 and one timer with `OnCalendar=hourly`. Serialize the runs, because two scans can
 read the same message before either writes the checkpoint.
 
+**Find past emails** is off by default. To configure it:
+
+1. Run `dashboard_server.py` with the interpreter that has ProtonLite installed.
+2. Set `FELLOWSHIPS_PROTON_SESSION` in the dashboard service environment to the private session path.
+3. Set `FELLOWSHIPS_PROTON_LABEL` if the dashboard must use a label other than `inbox`.
+4. Set `mail_history_subject` on the intake record in private `source.json`.
+
+Use a distinctive subject phrase that identifies the intake, not only the program or year.
+Use the same mailbox for history and polling because they share message deduplication.
+The dashboard sends only the selected intake ID to the token-protected `POST /api/fellowships/history`.
+The search reads only the configured label and requires the phrase in the subject.
+It does not advance the poll cursor, change the mailbox, or call Mistral.
+A subject match does not bypass sender checks or resolve ambiguous mail.
+
 Before you schedule it, run one check against the real session and read the JSON.
 The tests prove the adapter with a fake mailbox only.
 

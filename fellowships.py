@@ -135,7 +135,9 @@ def _classify(record, profile, experience, today):
     signals = [item for item in (record.get("experience_signals") or []) if isinstance(item, str)]
     score, explanation = _score(signals, experience)
     bucket = OPEN if _is_priority(intake) else LATER
+    subject = record.get("mail_history_subject")
     return bucket, {
+        "mail_history_subject": subject.strip() if isinstance(subject, str) else "",
         "id": record["id"],
         "title": record["title"],
         "organisation": record["organisation"],

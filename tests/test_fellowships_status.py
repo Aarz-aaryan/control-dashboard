@@ -15,11 +15,16 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from http.server import ThreadingHTTPServer
+from io import StringIO
+from pathlib import Path
+from unittest.mock import patch
 
 import dashboard_server
 import fellowships
 import fellowships_api
 import fellowships_status
+import fellowships_mail_proton
+from tests.test_fellowships_mail_proton import ARRIVED, Body, FakeProton, Summary
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "fellowships")
 NOW = datetime(2026, 12, 26, 9, 0, tzinfo=timezone.utc)
@@ -245,9 +250,9 @@ class BoundaryTests(StatusTestCase):
         with urllib.request.urlopen(self.base + path, timeout=10) as response:
             return json.loads(response.read().decode("utf-8"))
 
-    def send(self, body, token=WRITE_TOKEN):
+    def send(self, body, token=WRITE_TOKEN, path=fellowships_api.STATUS_PATH):
         request = urllib.request.Request(
-            self.base + fellowships_api.STATUS_PATH,
+            self.base + path,
             data=body,
             method="POST",
         )
@@ -267,6 +272,97 @@ class BoundaryTests(StatusTestCase):
         except urllib.error.HTTPError as error:
             return error.code, json.loads(error.read().decode("utf-8"))
         raise AssertionError("the boundary accepted the write")
+
+    def history(self, body, token=WRITE_TOKEN):
+        try:
+            return self.send(json.dumps(body).encode(), token, '/api/fellowships/history')
+        except urllib.error.HTTPError as error:
+            return error.code, json.load(error)
+
+    def test_history_uses_only_the_selected_intake_scope_and_shared_review(self):
+        phrase = 'Example Institute Summer Research Intake 2027'
+        path = Path(self.dir, 'source.json')
+        source = json.loads(path.read_text())
+        source['opportunities'][0].update(mail_history_subject=phrase, deadline=None)
+        source['opportunities'][1]['deadline'] = None
+        path.write_text(json.dumps(source))
+
+        class ScopedMailbox(FakeProton):
+            def list_messages(self, *, label, subject, limit, page):
+                self.listings.append((label, subject))
+                return self._page(limit, page)
+
+        mailbox = ScopedMailbox([
+            Summary('receipt', ARRIVED, phrase),
+            Summary('ambiguous', ARRIVED, phrase, sender='office@example.org'),
+            Summary('wrong-intake', ARRIVED, phrase, sender='office@europe.example.org'),
+            Summary('wrong-subject', ARRIVED, 'Summer Research Fellowship 2026'),
+        ])
+        with patch.dict(os.environ, {'FELLOWSHIPS_PROTON_SESSION': ''}), patch.object(
+                fellowships_mail_proton, 'proton_client') as open_client:
+            self.assertEqual(self.history({'id': MARKED})[0], 409)
+            open_client.assert_not_called()
+
+        with patch.dict(os.environ, {'FELLOWSHIPS_PROTON_SESSION': '/fake/session',
+                                     'FELLOWSHIPS_PROTON_LABEL': 'applications'}), patch.object(
+                fellowships_mail_proton, 'proton_client', return_value=mailbox) as open_client:
+            self.assertEqual(self.history({'id': MARKED}, token='')[0], 403)
+            self.assertEqual(self.history({'id': ['invalid']})[0], 400)
+            self.assertEqual(self.history({'id': 'summer-2027-eu-institute'})[0], 409)
+            open_client.assert_not_called()
+            before = self.get(fellowships_api.SHORTLIST_PATH)
+            self.assertTrue(self.entry(before)['history_available'])
+            self.assertNotIn(phrase, json.dumps(before))
+            self.assertEqual(self.history({'id': MARKED, 'subject': 'anything'})[0], 400)
+            self.assertEqual(self.history({'id': MARKED}), (200, {
+                'ok': True, 'matched': 3, 'updated': 1, 'review': 1, 'preserved': 0,
+                'duplicates': 0,
+            }))
+            self.assertEqual(mailbox.listings, [('applications', phrase)])
+            self.assertCountEqual(mailbox.reads, ['receipt', 'ambiguous', 'wrong-intake'])
+            self.assertEqual(mailbox.mutations, [])
+            after = self.get(fellowships_api.SHORTLIST_PATH)
+            self.assertEqual(self.entry(after)['application']['receipt']['message_id'], 'receipt')
+            self.assertEqual(self.entry(after, 'summer-2027-eu-institute')['application'], UNSET)
+            self.assertEqual([row['message_id'] for row in after['review']], ['ambiguous'])
+
+            self.post({'id': MARKED, 'status': 'not_applied'})
+            mailbox.messages.append(Summary('new-reply', ARRIVED, phrase))
+            mailbox.bodies['new-reply'] = Body(text='We invite you to an interview.')
+            code, report = self.history({'id': MARKED})
+            self.assertEqual(code, 200)
+            self.assertEqual(report['preserved'], 1)
+            self.assertEqual(report['duplicates'], 2)
+            application = self.entry(self.get(fellowships_api.SHORTLIST_PATH))['application']
+            self.assertEqual((application['status'], application['source']), ('not_applied', 'manual'))
+
+            # A history search before the first scheduled run must not seed the poll.
+            poll = FakeProton([Summary('anchor', ARRIVED - timedelta(hours=1))])
+            output = StringIO()
+            self.assertEqual(fellowships_mail_proton.main([], open_client=lambda _: poll,
+                                                           out=output), 0)
+            self.assertTrue(json.loads(output.getvalue())['seeded'])
+            self.assertEqual(poll.reads, [])
+
+            # A search after seeding must not advance past unrelated new mail.
+            recent = ARRIVED + timedelta(hours=2)
+            mailbox.messages.append(Summary('history-newest', recent, phrase))
+            self.assertEqual(self.history({'id': MARKED})[1]['preserved'], 1)
+            poll = FakeProton([Summary('history-newest', recent, phrase),
+                               Summary('poll-only', ARRIVED, sender='office@europe.example.org')])
+            output = StringIO()
+            self.assertEqual(fellowships_mail_proton.main([], open_client=lambda _: poll,
+                                                           out=output), 0)
+            self.assertEqual([row['message_id'] for row in json.loads(output.getvalue())['results']],
+                             ['poll-only'])
+            self.assertEqual(self.history({'id': MARKED})[1]['duplicates'], 4)
+
+            mailbox.unreadable.add('history-newest')
+            code, report = self.history({'id': MARKED})
+            self.assertEqual(code, 502)
+            self.assertIn('did not complete', report['error'])
+            self.assertNotIn('history-newest', report['error'])
+            self.assertEqual(mailbox.mutations + poll.mutations, [])
 
     def test_boundary_records_a_status_and_the_next_read_shows_it(self):
         self.assertEqual(self.entry(self.get(fellowships_api.SHORTLIST_PATH))["application"], UNSET)
