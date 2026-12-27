@@ -129,6 +129,7 @@ if (typeof document !== 'undefined') {
         let writing = false;
         let writeError = null;
         let searching = null;
+        let cutoffTimer;
         const historyFeedback = new Map();
 
         const node = (tag, className, text) => {
@@ -352,8 +353,10 @@ if (typeof document !== 'undefined') {
             if (item.date_conflict) {
                 article.appendChild(node('p', 'fellowship-meta', 'Date conflict: ' + item.date_conflict));
             }
-            if (item.application_window) {
-                article.appendChild(node('p', 'fellowship-meta', 'Application window: ' + item.application_window));
+            const cutoff = item.deadline_at == null ? Infinity : Date.parse(item.deadline_at);
+            const window = Date.now() >= cutoff ? 'closed' : item.application_window;
+            if (window) {
+                article.appendChild(node('p', 'fellowship-meta', 'Application window: ' + window));
             }
             article.appendChild(node('p', 'fellowship-score-note', item.score_explanation));
             const list = node('ul', 'fellowship-eligibility');
@@ -378,18 +381,27 @@ if (typeof document !== 'undefined') {
                 source.rel = 'noopener noreferrer';
                 article.appendChild(source);
             }
-            const ready = item.application_window !== 'closed'
+            const ready = window !== 'closed' && Date.now() < cutoff
                 && item.ready_to_apply === true && !item.date_conflict;
             const apply = node('a', 'fellowship-apply', ready ? 'Open application' : 'View program');
             apply.href = (ready ? item.application_url : item.official_url) || '#';
             apply.rel = 'noopener noreferrer';
+            if (ready && Number.isFinite(cutoff)) {
+                apply.addEventListener('click', event => {
+                    if (Date.now() < cutoff) return;
+                    event.preventDefault();
+                    render();
+                });
+            }
             article.appendChild(apply);
             article.appendChild(statusControls(item));
             return article;
         }
 
         function render() {
-            const view = shortlistView(data, Date.now(), failed);
+            clearTimeout(cutoffTimer);
+            const now = Date.now();
+            const view = shortlistView(data, now, failed);
             const status = document.getElementById('fellowships-status');
             const summary = document.getElementById('fellowships-summary');
             listOpen.replaceChildren();
@@ -427,6 +439,10 @@ if (typeof document !== 'undefined') {
             setAlert(writeError || view.warning || null, writeError ? 'error' : 'warning');
             view.open.forEach(item => listOpen.appendChild(card(item)));
             view.later.forEach(item => listLater.appendChild(card(item)));
+            const next = [...view.open, ...view.later]
+                .map(item => Date.parse(item.deadline_at) - now)
+                .filter(delay => delay > 0 && delay <= REFRESH_MS);
+            if (next.length) cutoffTimer = setTimeout(render, Math.min(...next));
         }
 
         function load() {

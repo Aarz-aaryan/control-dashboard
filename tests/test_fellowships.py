@@ -4,11 +4,14 @@ One operator-captured official source runs through eligibility verification into
 two visible buckets: open and later. Unresolved, ineligible and closed rounds are
 counted but never listed.
 """
+from contextlib import contextmanager
 import json
 import os
+from pathlib import Path
 import tempfile
 import unittest
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import fellowships
@@ -111,6 +114,18 @@ class ShortlistTests(unittest.TestCase):
             {"open": 0, "later": 1, "closed": 0, "unresolved": 5, "ineligible": 3},
         )
 
+    def test_invalid_graduation_years_do_not_pass_a_maximum_year_requirement(self):
+        for invalid in (-1, 0, 1999, 2100, '2027', True):
+            with self.subTest(year=invalid):
+                profile = {**load_fixture('profile.json'), 'graduation_year': invalid}
+                payload = self.shortlist(profile=profile)
+                hidden = {item['id']: item['bucket'] for item in payload['hidden']}
+                self.assertEqual(hidden.get('summer-2027-uk-lab'), 'unresolved')
+        source = load_fixture('source.json')
+        source['opportunities'][0]['requirements'][1]['value'] = 2100
+        hidden = {item['id']: item['bucket'] for item in self.shortlist(source=source)['hidden']}
+        self.assertEqual(hidden.get('summer-2027-uk-lab'), 'unresolved')
+
     def test_malformed_source_is_rejected(self):
         with self.assertRaises(ValueError):
             fellowships.build_shortlist(
@@ -149,7 +164,8 @@ class EndpointTests(unittest.TestCase):
 
 
 class DashboardRouteTests(unittest.TestCase):
-    def test_dashboard_server_serves_the_shortlist_route(self):
+    @contextmanager
+    def dashboard(self, directory):
         import functools
         import threading
         import urllib.request
@@ -157,24 +173,61 @@ class DashboardRouteTests(unittest.TestCase):
 
         import dashboard_server
 
-        with tempfile.TemporaryDirectory() as served:
-            with patch.dict(os.environ, {"FELLOWSHIPS_DATA_DIR": FIXTURES}):
-                server = ThreadingHTTPServer(
-                    ("127.0.0.1", 0),
-                    functools.partial(dashboard_server.Handler, directory=served),
-                )
+        with tempfile.TemporaryDirectory() as served, patch.dict(os.environ, {'FELLOWSHIPS_DATA_DIR': directory}):
+            fellowships_api.invalidate()
+            with ThreadingHTTPServer(('127.0.0.1', 0),
+                                     functools.partial(dashboard_server.Handler, directory=served)) as server:
                 threading.Thread(target=server.serve_forever, daemon=True).start()
-                try:
-                    url = f"http://127.0.0.1:{server.server_address[1]}/api/fellowships/shortlist"
+
+                def get_shortlist():
+                    url = f'http://127.0.0.1:{server.server_port}/api/fellowships/shortlist'
                     with urllib.request.urlopen(url, timeout=5) as response:
-                        payload = json.loads(response.read().decode("utf-8"))
+                        return json.load(response)
+
+                try:
+                    yield get_shortlist
                 finally:
                     server.shutdown()
-                    server.server_close()
+                    fellowships_api.invalidate()
 
-        self.assertEqual(payload["status"], "ok")
-        self.assertEqual([item["score"] for item in payload["open"]], [7, 4])
-        self.assertEqual(payload["counts"]["unresolved"], 1)
+    def test_dashboard_server_serves_the_shortlist_route(self):
+        with self.dashboard(FIXTURES) as get_shortlist:
+            payload = get_shortlist()
+        self.assertEqual(payload['status'], 'ok')
+        self.assertEqual([item['score'] for item in payload['open']], [7, 4])
+        self.assertEqual(payload['counts']['unresolved'], 1)
+
+    def test_http_shortlist_closes_at_exact_cutoff_even_with_a_warm_cache(self):
+        from fellowships_status import set_status
+
+        current = datetime.fromisoformat('2027-01-15T22:58:59+00:00')
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return current.astimezone(tz)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            source = load_fixture('source.json')
+            record = source['opportunities'][0]
+            cutoff = '2027-01-15T23:59:00+01:00'
+            record.update(deadline_at=cutoff, deadline_timezone='Europe/Zurich', application_window='open')
+            (path / 'source.json').write_text(json.dumps(source))
+            (path / 'profile.json').write_text(json.dumps(load_fixture('profile.json')))
+            set_status(record['id'], 'applied', path, now=current)
+            with (self.dashboard(directory) as get_shortlist,
+                  patch('fellowships.datetime', Clock),
+                  patch('fellowships_api.time', SimpleNamespace(time=lambda: current.timestamp()))):
+                opened = next(item for item in get_shortlist()['open'] if item['id'] == record['id'])
+                self.assertEqual(opened['deadline_at'], cutoff)
+                self.assertTrue(opened['ready_to_apply'])
+                current = datetime.fromisoformat('2027-01-15T22:59:00+00:00')
+                payload = get_shortlist()
+                self.assertNotIn(record['id'], ids(payload['open']))
+                closed, = payload['closed']
+                self.assertEqual(closed['id'], record['id'])
+                self.assertFalse(closed['ready_to_apply'])
 
 
 if __name__ == "__main__":

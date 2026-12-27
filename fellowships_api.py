@@ -1,4 +1,5 @@
 """Fellowships API with cached shortlist and discovery reads and application writes."""
+from datetime import datetime
 import json
 import os
 import threading
@@ -146,14 +147,20 @@ def _payload(path=SHORTLIST_PATH):
     with _lock:
         cached = _cache.get(path)
         generation = _generation[path]
-    if not cached or now - cached["fetched_at"] >= ttl:
+    if not cached or now >= cached["expires_at"]:
         payload = loader()
+        expires_at = now + ttl
         if path == SHORTLIST_PATH:
             payload = fellowships_review.attach_review(fellowships_status.attach_status(payload))
             enabled = bool(_history_session())
             for item in _items(payload):
                 item["history_available"] = bool(item.pop("mail_history_subject")) and enabled
-        cached = {"payload": payload, "fetched_at": now}
+                if item.get("application_window") == "closed":
+                    continue
+                for field, offset in (("deadline_at", 0), ("reviewed_at", fellowships.REVIEW_MAX_AGE.total_seconds())):
+                    if item.get(field):
+                        expires_at = min(expires_at, datetime.fromisoformat(item[field]).timestamp() + offset)
+        cached = {"payload": payload, "expires_at": expires_at}
         with _lock:
             if _generation[path] == generation:
                 _cache[path] = cached

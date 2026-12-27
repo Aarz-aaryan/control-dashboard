@@ -212,7 +212,7 @@ const PANEL_IDS = [
     'fellowships-review'
 ];
 
-function runPanel(fetchImpl) {
+function runPanel(fetchImpl, {now = () => NOW, timeout = () => {}, clearTimeout = () => {}} = {}) {
     const elements = {};
     PANEL_IDS.forEach(id => {
         elements[id] = fakeElement();
@@ -229,8 +229,9 @@ function runPanel(fetchImpl) {
         fetch: fetchImpl,
         setInterval() {},
         clearInterval() {},
-        setTimeout() {},
-        Date: class extends Date { static now() { return NOW; } },
+        setTimeout: timeout,
+        clearTimeout,
+        Date: class extends Date { static now() { return now(); } },
         Number,
         console,
         window: {DashboardAlerts: {set: (...args) => alerts.push(args)}}
@@ -239,6 +240,29 @@ function runPanel(fetchImpl) {
     const code = fs.readFileSync(path.join(__dirname, '..', 'js', 'fellowships.js'), 'utf8');
     vm.runInNewContext(code, context);
     return {elements, alerts};
+}
+
+async function testExactCutoffDisablesTheRenderedApplyLinkWithoutAnotherFetch() {
+    const served = clone(okPayload);
+    const cutoff = Date.parse('2026-12-26T10:00:00+01:00');
+    let now = cutoff - 1;
+    let timer;
+    let loads = 0;
+    served.open = [{...served.open[0], application_window: 'open', ready_to_apply: true,
+        deadline_at: '2026-12-26T10:00:00+01:00'}];
+    const {elements} = runPanel(async () => {
+        loads += 1;
+        return {ok: true, json: async () => served};
+    }, {now: () => now, timeout: (callback, delay) => { timer = {callback, delay}; }});
+    await settle();
+    const list = elements['fellowships-open'];
+    assert.match(textOf(list), /Open application/);
+    assert.strictEqual(timer?.delay, 1);
+    now = cutoff;
+    timer.callback();
+    assert.doesNotMatch(textOf(list), /Open application/);
+    assert.match(textOf(list), /View program/);
+    assert.strictEqual(loads, 1);
 }
 
 async function testTrackedClosedIntakesKeepStatusWithoutAnApplyAction() {
@@ -699,6 +723,7 @@ testApplicationViewReportsAReplyOutcome();
 Promise.resolve()
     .then(testPanelRendersConfirmedEntries)
     .then(testTrackedClosedIntakesKeepStatusWithoutAnApplyAction)
+    .then(testExactCutoffDisablesTheRenderedApplyLinkWithoutAnotherFetch)
     .then(testFreshReviewedIntakeShowsConflictWithoutAnApplyAction)
     .then(testPanelReportsAnUnavailableSource)
     .then(testPanelLinksToTheMatchedReceipt)

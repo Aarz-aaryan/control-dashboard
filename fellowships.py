@@ -231,7 +231,7 @@ def _classify(record, profile, experience, now, is_review):
     if record["research"] is not True:
         return INELIGIBLE, {"id": record["id"], "reason": "Not a research placement."}
     try:
-        window, _ = application_window_at(record, now)
+        window, cutoff = application_window_at(record, now)
     except ValueError as exc:
         return UNRESOLVED, {"id": record["id"], "reason": str(exc)}
     deadline = _deadline(record)
@@ -293,6 +293,7 @@ def _classify(record, profile, experience, now, is_review):
         "intake": _intake_label(intake),
         "deadline": deadline.isoformat() if deadline else None,
         "deadline_timezone": record.get("deadline_timezone"),
+        **({"deadline_at": cutoff.isoformat()} if cutoff is not None else {}),
         "start_date": record.get("start_date"),
         "end_date": record.get("end_date"),
         **({"placement_schedule": schedule} if schedule else {}),
@@ -333,6 +334,10 @@ def _structure_problem(record):
     return None
 
 
+def _graduation_year(value):
+    return type(value) is int and 2000 <= value <= 2099
+
+
 def _check_requirement(requirement, profile, domain, is_review):
     if not isinstance(requirement, dict) or not isinstance(requirement.get("label"), str):
         return UNRESOLVED, {"label": "Unnamed requirement", "evidence": {}}
@@ -346,6 +351,11 @@ def _check_requirement(requirement, profile, domain, is_review):
     actual = profile.get(field) if isinstance(field, str) else None
     if actual is None:
         return UNRESOLVED, line
+    if field == "graduation_year":
+        expected = requirement.get("values") if check == "in" else [requirement.get("value")]
+        if not (_graduation_year(actual) and isinstance(expected, list) and expected
+                and all(_graduation_year(value) for value in expected)):
+            return UNRESOLVED, line
     if check == "is":
         expected = requirement.get("value")
         if type(actual) is not bool or type(expected) is not bool:
