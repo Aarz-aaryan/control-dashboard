@@ -57,6 +57,13 @@ const STATUS_CHOICES = [
     {value: 'heard_back', label: 'Heard back'}
 ];
 
+const OUTCOME_LABELS = [
+    {value: 'interview', label: 'Interview'},
+    {value: 'action_needed', label: 'Action needed'},
+    {value: 'offer', label: 'Offer'},
+    {value: 'rejection', label: 'Rejection'}
+];
+
 function receiptLink(record) {
     const receipt = record && record.receipt;
     if (!receipt || typeof receipt.link !== 'string' || !receipt.link) return null;
@@ -73,6 +80,7 @@ function applicationView(record) {
     const choice = STATUS_CHOICES.find(option => option.value === (record && record.status));
     const source = record && typeof record.source === 'string' && record.source ? record.source : null;
     const updatedAt = record && typeof record.updated_at === 'string' ? record.updated_at : null;
+    const outcome = OUTCOME_LABELS.find(option => option.value === (record && record.outcome));
     return {
         status: choice ? choice.value : 'not_applied',
         label: choice ? choice.label : 'Not applied',
@@ -80,6 +88,7 @@ function applicationView(record) {
         manual: source === 'manual',
         source,
         updatedAt,
+        outcomeLabel: outcome ? outcome.label : null,
         receiptUrl: receiptLink(record),
         receiptDate: receiptDay(record)
     };
@@ -170,6 +179,9 @@ if (typeof document !== 'undefined') {
             const group = node('div', 'fellowship-application');
             group.dataset.status = view.status;
             group.appendChild(node('p', 'fellowship-application-state', view.label));
+            if (view.outcomeLabel) {
+                group.appendChild(node('p', 'fellowship-outcome', view.outcomeLabel));
+            }
             const choices = node('div', 'fellowship-choices');
             STATUS_CHOICES.forEach(choice => {
                 const button = node('button', 'fellowship-choice', choice.label);

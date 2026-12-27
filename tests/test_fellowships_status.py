@@ -169,6 +169,61 @@ class StatusPersistenceTests(StatusTestCase):
         self.assertEqual(set(fellowships_status.load_status(self.dir)), set(identifiers))
 
 
+RECEIPT = {"message_id": "m-1", "link": "https://mail.proton.me/u/0/all-mail/m-1",
+           "received_at": "2026-12-26T08:00:00+00:00"}
+
+
+class ReplyOutcomeRecordTests(StatusTestCase):
+    """A reply outcome is stored beside the status, and only a known one."""
+
+    def test_a_reply_outcome_is_stored_and_read_back(self):
+        stored = fellowships_status.set_status(
+            MARKED, fellowships_status.HEARD_BACK, now=NOW, source="email",
+            outcome="interview", receipt=RECEIPT)
+
+        expected = {
+            "status": "heard_back",
+            "source": "email",
+            "updated_at": NOW.isoformat(),
+            "outcome": "interview",
+            "receipt": RECEIPT,
+        }
+        self.assertEqual(stored, expected)
+        self.assertEqual(fellowships_status.load_status(self.dir)[MARKED], expected)
+        self.assertEqual(self.entry(self.payload())["application"], expected)
+
+    def test_a_status_without_a_reply_outcome_stays_unchanged(self):
+        stored = fellowships_status.set_status(MARKED, fellowships_status.APPLIED, now=NOW)
+
+        self.assertNotIn("outcome", stored)
+        self.assertEqual(self.entry(self.payload())["application"], stored)
+
+    def test_an_unsupported_reply_outcome_is_rejected_and_writes_nothing(self):
+        with self.assertRaises(ValueError):
+            fellowships_status.set_status(
+                MARKED, fellowships_status.HEARD_BACK, now=NOW,
+                source="email", outcome="maybe", receipt=RECEIPT)
+
+        self.assertEqual(fellowships_status.load_status(self.dir), {})
+        self.assertEqual(self.entry(self.payload())["application"], UNSET)
+
+    def test_an_unsupported_outcome_in_the_file_does_not_hide_the_shortlist(self):
+        path = os.path.join(self.dir, fellowships_status.STATUS_FILE)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"opportunities": {MARKED: {
+                "status": "heard_back",
+                "source": "email",
+                "updated_at": NOW.isoformat(),
+                "outcome": "maybe",
+            }}}))
+
+        payload = self.payload()
+
+        self.assertEqual(len(payload["open"]), 2)
+        self.assertIn("status_error", payload)
+        self.assertEqual(self.entry(payload)["application"], UNSET)
+
+
 class BoundaryTests(StatusTestCase):
     def setUp(self):
         super().setUp()

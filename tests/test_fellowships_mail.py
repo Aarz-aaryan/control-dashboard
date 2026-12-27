@@ -47,6 +47,18 @@ def receipt(message_id="m-1", sender="research.example.org", received_at=RECEIVE
     }
 
 
+def reply(message_id="m-1", sender="research.example.org", received_at=RECEIVED,
+          subject="Your application", body="", link=LINK):
+    return {
+        "id": message_id,
+        "received_at": received_at,
+        "sender": "fellowships@" + sender,
+        "subject": subject,
+        "body": body,
+        "link": link,
+    }
+
+
 class ReadOnlyInbox:
     """A mailbox the intake may only read.
 
@@ -167,15 +179,44 @@ class ExplicitReceiptTests(MailTestCase):
         self.assertEqual(self.outcomes(report), ["applied"])
         self.assertEqual(self.entry(self.payload())["application"]["status"], "applied")
 
-    def test_a_decision_message_is_not_a_receipt(self):
+    def test_a_decision_message_is_read_as_a_reply_not_a_receipt(self):
         decision = receipt(subject="Your application has been received")
         decision["body"] = ("We have received your application. We would like to "
                            "invite you to an interview in February.")
 
         report = fellowships_mail.run_intake(ReadOnlyInbox([decision]), now=NOW)
 
-        self.assertEqual(self.outcomes(report), ["ignored"])
-        self.assertEqual(self.entry(self.payload())["application"], UNSET)
+        self.assertEqual(self.outcomes(report), ["replied"])
+        self.assertEqual(self.entry(self.payload())["application"], {
+            "status": "heard_back",
+            "source": "email",
+            "updated_at": NOW.isoformat(),
+            "outcome": "interview",
+            "receipt": {"message_id": "m-1", "link": LINK, "received_at": RECEIVED},
+        })
+
+    def test_a_receipt_with_conditional_interview_boilerplate_stays_applied(self):
+        boilerplate = (
+            "Thank you for applying. If your application is shortlisted, we will "
+            "invite you to an interview in February.",
+            "Thank you for applying. Shortlisted candidates will be invited to an "
+            "interview in February.",
+        )
+        inbox = ReadOnlyInbox([])
+        for index, body in enumerate(boilerplate):
+            with self.subTest(body=body):
+                message = receipt(
+                    message_id="m-" + str(index),
+                    received_at="2026-12-26T08:0" + str(index) + ":00+00:00")
+                message["body"] = body
+                inbox.messages.append(message)
+
+                report = fellowships_mail.run_intake(inbox, now=NOW)
+
+                self.assertEqual(self.outcomes(report), ["applied"])
+                application = self.entry(self.payload())["application"]
+                self.assertEqual(application["status"], "applied")
+                self.assertNotIn("outcome", application)
 
     def test_a_message_without_a_receipt_statement_is_ignored(self):
         bulletin = receipt(subject="Departmental newsletter")
@@ -267,6 +308,146 @@ class OperatorOwnershipTests(MailTestCase):
         self.assertEqual(len(inbox.since), 1)
 
 
+REPLY = {
+    "interview": "We would like to invite you to an interview on 12 February.",
+    "action_needed": "Please provide a transcript of your degree by 5 January.",
+    "offer": "We are pleased to offer you a place on the Summer Research Fellowship.",
+    "rejection": "We regret to inform you that your application was unsuccessful.",
+}
+
+
+class ReplyOutcomeTests(MailTestCase):
+    """A clear, uniquely matched reply moves the application to heard back."""
+
+    def test_a_clear_interview_reply_records_heard_back(self):
+        report = fellowships_mail.run_intake(
+            ReadOnlyInbox([reply(body=REPLY["interview"])]), now=NOW)
+
+        self.assertEqual(report["results"], [{
+            "message_id": "m-1",
+            "outcome": "replied",
+            "opportunities": [MARKED],
+        }])
+        application = self.entry(self.payload())["application"]
+        self.assertEqual(application["status"], "heard_back")
+        self.assertEqual(application["source"], "email")
+        self.assertEqual(application["updated_at"], NOW.isoformat())
+        self.assertEqual(application["outcome"], "interview")
+        self.assertEqual(application["receipt"],
+                         {"message_id": "m-1", "link": LINK, "received_at": RECEIVED})
+
+    def test_every_supported_reply_outcome_is_labelled(self):
+        inbox = ReadOnlyInbox([])
+        for index, (outcome, body) in enumerate(REPLY.items()):
+            with self.subTest(outcome=outcome):
+                inbox.messages.append(reply(
+                    message_id="m-" + str(index),
+                    received_at="2026-12-20T08:0" + str(index) + ":00+00:00",
+                    body=body))
+                fellowships_mail.run_intake(inbox, now=NOW)
+
+                application = self.entry(self.payload())["application"]
+                self.assertEqual(application["status"], "heard_back")
+                self.assertEqual(application["outcome"], outcome)
+
+    def test_a_reply_that_names_two_outcomes_records_no_label(self):
+        ambiguous = ("We regret to inform you that we cannot offer you a place "
+                     "on the programme.")
+        report = fellowships_mail.run_intake(ReadOnlyInbox([reply(body=ambiguous)]), now=NOW)
+
+        self.assertEqual(self.outcomes(report), ["replied"])
+        application = self.entry(self.payload())["application"]
+        self.assertEqual(application["status"], "heard_back")
+        self.assertNotIn("outcome", application)
+
+    def test_a_reply_without_a_supported_outcome_records_no_label(self):
+        waitlist = "You have been placed on the waiting list for the programme."
+        report = fellowships_mail.run_intake(ReadOnlyInbox([reply(body=waitlist)]), now=NOW)
+
+        self.assertEqual(self.outcomes(report), ["replied"])
+        application = self.entry(self.payload())["application"]
+        self.assertEqual(application["status"], "heard_back")
+        self.assertNotIn("outcome", application)
+
+    def test_a_reply_from_an_unrelated_sender_changes_nothing(self):
+        report = fellowships_mail.run_intake(
+            ReadOnlyInbox([reply(sender="newsletter.example.net", body=REPLY["offer"])]),
+            now=NOW)
+
+        self.assertEqual(report["results"], [{
+            "message_id": "m-1",
+            "outcome": "unmatched",
+            "opportunities": [],
+        }])
+        self.assertEqual(self.entry(self.payload())["application"], UNSET)
+
+    def test_a_reply_from_a_shared_relay_is_left_for_review(self):
+        report = fellowships_mail.run_intake(
+            ReadOnlyInbox([reply(sender="example.org", body=REPLY["interview"])]), now=NOW)
+
+        self.assertEqual(report["results"], [{
+            "message_id": "m-1",
+            "outcome": "ambiguous",
+            "opportunities": [MARKED, EUROPE, AUTUMN, ROLLING],
+        }])
+        self.assertEqual(self.entry(self.payload())["application"], UNSET)
+
+    def test_a_newsletter_about_an_interview_workshop_changes_nothing(self):
+        bulletin = reply(subject="Careers newsletter",
+                         body="Join our interview skills workshop on 8 January.")
+
+        report = fellowships_mail.run_intake(ReadOnlyInbox([bulletin]), now=NOW)
+
+        self.assertEqual(self.outcomes(report), ["ignored"])
+        self.assertEqual(self.entry(self.payload())["application"], UNSET)
+
+    def test_a_receipt_does_not_regress_a_recorded_reply(self):
+        inbox = ReadOnlyInbox([reply(body=REPLY["offer"])])
+        fellowships_mail.run_intake(inbox, now=NOW)
+        inbox.messages.append(receipt(
+            message_id="m-2", received_at="2026-12-28T08:00:00+00:00"))
+
+        report = fellowships_mail.run_intake(inbox, now=LATER)
+
+        self.assertEqual(report["results"], [{
+            "message_id": "m-2",
+            "outcome": "preserved",
+            "opportunities": [MARKED],
+        }])
+        application = self.entry(self.payload(now=LATER))["application"]
+        self.assertEqual(application["status"], "heard_back")
+        self.assertEqual(application["outcome"], "offer")
+        self.assertEqual(application["updated_at"], NOW.isoformat())
+
+    def test_a_reply_does_not_overwrite_a_manual_correction(self):
+        fellowships_status.set_status(MARKED, fellowships_status.APPLIED, now=NOW)
+
+        report = fellowships_mail.run_intake(
+            ReadOnlyInbox([reply(body=REPLY["rejection"])]), now=LATER)
+
+        self.assertEqual(report["results"], [{
+            "message_id": "m-1",
+            "outcome": "preserved",
+            "opportunities": [MARKED],
+        }])
+        self.assertEqual(self.entry(self.payload())["application"], {
+            "status": "applied",
+            "source": "manual",
+            "updated_at": NOW.isoformat(),
+        })
+
+    def test_a_reply_delivered_twice_is_not_reprocessed(self):
+        fellowships_mail.run_intake(ReadOnlyInbox([reply(body=REPLY["interview"])]), now=NOW)
+
+        report = fellowships_mail.run_intake(
+            ReplayingInbox([reply(body=REPLY["interview"])]), now=LATER)
+
+        self.assertEqual(report["results"], [])
+        application = self.entry(self.payload(now=LATER))["application"]
+        self.assertEqual(application["updated_at"], NOW.isoformat())
+        self.assertEqual(application["outcome"], "interview")
+
+
 class QuietHandler(dashboard_server.Handler):
     def log_message(self, *args):
         pass
@@ -298,3 +479,14 @@ class ReceiptLinkBoundaryTests(MailTestCase):
 
         self.assertEqual(self.entry(payload)["application"]["receipt"],
                          {"message_id": "m-1", "link": LINK, "received_at": RECEIVED})
+
+    def test_the_reply_outcome_reaches_the_shortlist_endpoint(self):
+        fellowships_mail.run_intake(
+            ReadOnlyInbox([reply(body=REPLY["interview"])]), now=NOW)
+
+        payload = self.get(fellowships_api.SHORTLIST_PATH)
+
+        application = self.entry(payload)["application"]
+        self.assertEqual(application["status"], "heard_back")
+        self.assertEqual(application["outcome"], "interview")
+        self.assertEqual(application["receipt"]["link"], LINK)

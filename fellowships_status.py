@@ -4,7 +4,8 @@ Status is operator-owned state, so it lives in its own file. A discovery
 refresh rewrites source.json; it never touches status.json. Each entry records
 where the value came from: "manual" for a change made in the tab, "email" for a
 matched receipt. A receipt-driven entry also keeps the matched message, so the
-tab can link back to the mail that changed it.
+tab can link back to the mail that changed it, and may name the reply outcome the
+message stated.
 """
 import json
 import os
@@ -18,6 +19,7 @@ NOT_APPLIED = "not_applied"
 APPLIED = "applied"
 HEARD_BACK = "heard_back"
 STATUSES = (NOT_APPLIED, APPLIED, HEARD_BACK)
+REPLY_OUTCOMES = ("interview", "action_needed", "offer", "rejection")
 MANUAL = "manual"
 UNRECORDED = {"status": NOT_APPLIED, "source": None, "updated_at": None}
 
@@ -39,7 +41,8 @@ def load_status(data_dir=None):
     return _entries(document)
 
 
-def set_status(opportunity_id, status, data_dir=None, now=None, source=MANUAL, receipt=None):
+def set_status(opportunity_id, status, data_dir=None, now=None, source=MANUAL,
+               receipt=None, outcome=None):
     """Record one status change and return the stored entry.
 
     A malformed status file raises instead of being overwritten, so operator
@@ -50,8 +53,12 @@ def set_status(opportunity_id, status, data_dir=None, now=None, source=MANUAL, r
         raise ValueError("status must be one of " + ", ".join(STATUSES))
     if not isinstance(source, str) or not source.strip():
         raise ValueError("source must be a non-empty string")
+    if outcome is not None and outcome not in REPLY_OUTCOMES:
+        raise ValueError("outcome must be one of " + ", ".join(REPLY_OUTCOMES))
     moment = now or datetime.now(timezone.utc)
     entry = {"status": status, "source": source, "updated_at": moment.isoformat()}
+    if outcome is not None:
+        entry["outcome"] = outcome
     if receipt is not None:
         entry["receipt"] = _receipt(receipt)
     with _lock:
@@ -100,6 +107,10 @@ def _entries(document):
         if not isinstance(source, str) or not isinstance(updated_at, str):
             raise ValueError("status entry for " + identifier + " has no provenance")
         record = {"status": entry["status"], "source": source, "updated_at": updated_at}
+        if "outcome" in entry:
+            if entry["outcome"] not in REPLY_OUTCOMES:
+                raise ValueError("status entry for " + identifier + " has no supported outcome")
+            record["outcome"] = entry["outcome"]
         if "receipt" in entry:
             record["receipt"] = _receipt(entry["receipt"])
         entries[identifier] = record

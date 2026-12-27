@@ -355,6 +355,37 @@ function testApplicationViewReportsTheMatchedReceipt() {
     console.log('ok: a matched receipt exposes only a safe link');
 }
 
+function testApplicationViewReportsAReplyOutcome() {
+    const reply = applicationView({
+        status: 'heard_back',
+        source: 'email',
+        updated_at: '2026-12-26T09:00:00+00:00',
+        outcome: 'interview',
+        receipt: {
+            message_id: 'm-1',
+            link: RECEIPT_LINK,
+            received_at: '2026-12-26T08:00:00+00:00'
+        }
+    });
+    assert.strictEqual(reply.label, 'Heard back');
+    assert.strictEqual(reply.outcomeLabel, 'Interview');
+    assert.strictEqual(reply.receiptUrl, RECEIPT_LINK);
+    const unlabelled = applicationView({
+        status: 'heard_back',
+        source: 'email',
+        updated_at: '2026-12-26T09:00:00+00:00'
+    });
+    assert.strictEqual(unlabelled.outcomeLabel, null);
+    const unsupported = applicationView({
+        status: 'heard_back',
+        source: 'email',
+        updated_at: '2026-12-26T09:00:00+00:00',
+        outcome: 'maybe'
+    });
+    assert.strictEqual(unsupported.outcomeLabel, null, 'only a supported outcome is named');
+    console.log('ok: a reply outcome is named only when the intake supported it');
+}
+
 function testPanelLinksToTheMatchedReceipt() {
     const served = clone(okPayload);
     served.open[0].application = {
@@ -387,6 +418,34 @@ function testPanelLinksToTheMatchedReceipt() {
         assert.strictEqual(link.attributes.rel, 'noopener noreferrer');
         assert.strictEqual(unsafe, null, 'an unsafe receipt link is not rendered');
         console.log('ok: the card links to the matched email and refuses an unsafe link');
+    });
+}
+
+function testPanelShowsAReplyOutcome() {
+    const served = clone(okPayload);
+    served.open[0].application = {
+        status: 'heard_back',
+        source: 'email',
+        updated_at: '2026-12-26T09:00:00+00:00',
+        outcome: 'offer',
+        receipt: {
+            message_id: 'm-1',
+            link: RECEIPT_LINK,
+            received_at: '2026-12-26T08:00:00+00:00'
+        }
+    };
+    const {elements} = runPanel(async () => ({ok: true, json: async () => served}));
+    return settle().then(() => {
+        const card = elements['fellowships-open'].children[0];
+        assert.match(textOf(card), /Heard back/);
+        assert.match(textOf(card), /Offer/);
+        let link = null;
+        walk(card, candidate => {
+            if (candidate.href === RECEIPT_LINK) link = candidate;
+        });
+        assert.ok(link, 'the reply links to its matched message');
+        assert.strictEqual(link.attributes.rel, 'noopener noreferrer');
+        console.log('ok: a reply shows its outcome beside the message that reported it');
     });
 }
 
@@ -463,11 +522,13 @@ testEmptyPayload();
 testApplicationViewDefaultsToNotApplied();
 testApplicationViewReportsManualProvenance();
 testApplicationViewReportsTheMatchedReceipt();
+testApplicationViewReportsAReplyOutcome();
 
 Promise.resolve()
     .then(testPanelRendersConfirmedEntries)
     .then(testPanelReportsAnUnavailableSource)
     .then(testPanelLinksToTheMatchedReceipt)
+    .then(testPanelShowsAReplyOutcome)
     .then(testPanelMarksAnApplicationApplied)
     .then(testPanelReportsAFailedStatusWrite)
     .then(() => console.log('all fellowships view tests passed'))

@@ -2,8 +2,12 @@
 
 The tab keeps operator status apart from discovery data (ticket #9). This module
 adds the inbox half. A read-only mailbox adapter is injected by the caller, only
-messages that arrive after the last check are read, and only an explicit receipt
-from the opportunity's own mail domain changes a status.
+messages that arrive after the last check are read, and only a message from the
+opportunity's own mail domain changes a status.
+
+A receipt records that the application was sent. A clear, uniquely matched reply
+also records that someone answered, and names the outcome only when the message
+states exactly one of the supported ones. A receipt never moves a reply back.
 
 Nothing here sends, moves, labels or deletes mail. The adapter is only ever asked
 for messages, so a poll cannot change a mailbox. HTTPS links alone reach the tab;
@@ -34,17 +38,54 @@ RECEIPT_PHRASES = (
     "thanks for applying",
 )
 
-DECISION_PHRASES = (
-    "interview",
-    "shortlist",
-    "waiting list",
-    "waitlist",
-    "offer",
-    "regret",
-    "unsuccessful",
-    "not been selected",
-    "rejected",
-    "decline",
+# A reply states a decision to the applicant, so each pattern puts the decision
+# next to the applicant. A bare decision word is not enough: a careers
+# newsletter can offer an "interview skills workshop", and a receipt can
+# describe a future step ("shortlisted candidates will be invited to an
+# interview") without deciding anything.
+REPLY_LABELS = (
+    ("interview", (
+        r"\binvit\w*\s+(?:you|your)\b[^.;!?]{0,80}?\binterview\b",
+        r"\binvitation\s+to\s+(?:an?\s+)?interview\b",
+        r"\byour\s+interview\s+(?:is|has\s+been|will\s+be)\s+"
+        r"(?:on|scheduled|arranged|confirmed|held)\b",
+    )),
+    ("action_needed", (
+        r"\bplease\s+(?:provide|submit|send|complete|upload|supply|confirm)\b",
+        r"\baction\s+(?:is\s+)?required\b",
+        r"\b(?:further|additional)\s+(?:information|details|documents?|evidence)\s+"
+        r"(?:is|are)\s+(?:required|needed)\b",
+        r"\byou\s+must\s+(?:provide|submit|send|upload)\b",
+    )),
+    ("offer", (
+        r"\boffer\s+you\s+(?:a|an|the)\b",
+        r"\boffer\s+of\s+(?:a|an|admission)\b",
+        r"\bwe\s+are\s+(?:pleased|delighted|happy|glad)\s+to\s+offer\b",
+        r"\byour\s+application\s+(?:has\s+been|was)\s+successful\b",
+    )),
+    ("rejection", (
+        r"\bwe\s+regret\b",
+        r"\bunsuccessful\b",
+        r"\bnot\s+(?:been\s+)?(?:selected|short-?listed)\b",
+        r"\byour\s+application\s+(?:has\s+been|was)\s+(?:rejected|declined)\b",
+        r"\bwe\s+(?:cannot|are\s+unable\s+to)\s+offer\s+you\b",
+    )),
+)
+
+# Decisions the tab shows without naming an outcome, again next to the applicant.
+DECISION_PATTERNS = (
+    r"\b(?:on|placed\s+on|added\s+to|put\s+on)\s+(?:the\s+)?wait(?:ing)?\s*-?\s*list\b",
+    r"\byou\s+(?:have\s+been|were|are)\s+short-?listed\b",
+    r"\byour\s+application\s+(?:has\s+been|was|is)\s+short-?listed\b",
+    r"\bwe\s+(?:have\s+)?short-?list\s+you\b",
+)
+
+_SENTENCE = re.compile(r"[.;!?\n]+")
+_CONDITIONAL = re.compile(
+    r"\bif\b|\bunless\b|\bwhether\b|\bonce\b|\bshould\s+you\b"
+    r"|\bin\s+the\s+event\b"
+    r"|\b(?:short-?listed|successful|eligible|unsuccessful)\s+"
+    r"(?:candidates|applicants|students)\b"
 )
 
 _DOMAIN = re.compile(r"[a-z0-9.-]+$")
@@ -126,7 +167,8 @@ def run_intake(adapter, data_dir=None, now=None):
 
 def _handle(message, items, moment, data_dir):
     identifier = message["id"]
-    if not _is_receipt(message):
+    reply = _is_reply(message)
+    if not reply and not _is_receipt(message):
         return {"message_id": identifier, "outcome": "ignored", "opportunities": []}
     candidates = _candidates(items, _sender_domain(message.get("sender")))
     if not candidates:
@@ -136,6 +178,13 @@ def _handle(message, items, moment, data_dir):
     opportunity = candidates[0]
     recorded = next((item["application"] for item in items if item["id"] == opportunity), None)
     if recorded and recorded.get("source") == fellowships_status.MANUAL:
+        return {"message_id": identifier, "outcome": "preserved", "opportunities": candidates}
+    if reply:
+        fellowships_status.set_status(
+            opportunity, fellowships_status.HEARD_BACK, data_dir=data_dir, now=moment,
+            source=EMAIL_SOURCE, receipt=_receipt(message), outcome=_reply_outcome(message))
+        return {"message_id": identifier, "outcome": "replied", "opportunities": candidates}
+    if recorded and recorded.get("status") == fellowships_status.HEARD_BACK:
         return {"message_id": identifier, "outcome": "preserved", "opportunities": candidates}
     fellowships_status.set_status(
         opportunity, fellowships_status.APPLIED, data_dir=data_dir, now=moment,
@@ -195,10 +244,56 @@ def _host(url):
     return host.lower() if host else None
 
 
+def _text(message):
+    return ((message.get("subject") or "") + "\n" + (message.get("body") or "")).lower()
+
+
+def _statements(message):
+    """Return the readable part of each sentence.
+
+    A condition ("if your application is shortlisted") and a class of
+    candidates ("shortlisted candidates") describe a future process, not a
+    decision to the applicant, so the words after them do not count.
+    """
+    statements = []
+    for sentence in _SENTENCE.split(_text(message)):
+        condition = _CONDITIONAL.search(sentence)
+        statements.append(sentence[:condition.start()] if condition else sentence)
+    return statements
+
+
+def _stated(patterns, statements):
+    return any(re.search(pattern, statement)
+               for pattern in patterns
+               for statement in statements)
+
+
+def _named(statements):
+    """Return the supported outcome labels the statements name, in tab order."""
+    return [label for label, patterns in REPLY_LABELS
+            if _stated(patterns, statements)]
+
+
+def _is_reply(message):
+    """Return True when the message states a decision rather than only a receipt."""
+    statements = _statements(message)
+    return bool(_named(statements)) or _stated(DECISION_PATTERNS, statements)
+
+
+def _reply_outcome(message):
+    """Return the one supported outcome the message names, or None.
+
+    A message that names two outcomes says both, so it names neither: the tab
+    shows heard back alone instead of guessing which decision it is.
+    """
+    named = _named(_statements(message))
+    return named[0] if len(named) == 1 else None
+
+
 def _is_receipt(message):
-    text = ((message.get("subject") or "") + "\n" + (message.get("body") or "")).lower()
-    if any(phrase in text for phrase in DECISION_PHRASES):
+    if _is_reply(message):
         return False
+    text = _text(message)
     return any(phrase in text for phrase in RECEIPT_PHRASES)
 
 
