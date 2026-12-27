@@ -13,6 +13,7 @@ SOURCE_FILE = "source.json"
 PROFILE_FILE = "profile.json"
 REVIEWED_FILE = "reviewed.json"
 GENERATED_FILE = "generated-evidence.json"
+OPENLAB_ID = "cern-openlab--summer-2027"
 REVIEW_MAX_AGE = timedelta(days=30)
 APPLICATION_WINDOWS = ("open", "rolling", "forthcoming", "closed")
 
@@ -235,6 +236,12 @@ def _classify(record, profile, experience, now, is_review):
     requirements = record.get("requirements") or []
     if not isinstance(requirements, list):
         return UNRESOLVED, {"id": record["id"], "reason": "Invalid eligibility requirements."}
+    if record["id"] == OPENLAB_ID and not any(
+        isinstance(rule, dict) and rule.get("field") == "phd_candidate"
+        and rule.get("check") == "is" and rule.get("value") is False
+        for rule in requirements
+    ):
+        return UNRESOLVED, {"id": record["id"], "reason": "Refresh CERN evidence for the PhD candidacy rule."}
     for requirement in requirements:
         verdict, line = _check_requirement(requirement, profile, domain, is_review)
         if verdict == INELIGIBLE:
@@ -246,6 +253,22 @@ def _classify(record, profile, experience, now, is_review):
         return UNRESOLVED, {"id": record["id"], "reason": unresolved}
     intake = record.get("intake")
     date_conflict = record.get("date_conflict")
+    conflicts = profile.get("confirmed_date_conflicts")
+    if isinstance(conflicts, dict) and conflicts.get(record["id"]) is True:
+        date_conflict = "Confirmed applicant schedule conflict."
+    schedule = record.get("placement_schedule")
+    if (isinstance(schedule, dict) and _is_iso_date(schedule.get("ideal_start_date"))
+            and type(schedule.get("duration_months")) is int and schedule["duration_months"] > 0
+            and not any(_evidence_problem(schedule.get(key), domain)
+                        for key in ("ideal_start_evidence", "duration_evidence"))):
+        schedule = {
+            "ideal_start_date": schedule["ideal_start_date"],
+            "duration_months": schedule["duration_months"],
+            "ideal_start_evidence": _evidence_fields(schedule["ideal_start_evidence"]),
+            "duration_evidence": _evidence_fields(schedule["duration_evidence"]),
+        }
+    else:
+        schedule = None
     signals = _string_items(record.get("experience_signals"))
     score, explanation = _score(signals, experience)
     bucket = CLOSED if window == "closed" else (OPEN if _is_priority(intake, now.date()) else LATER)
@@ -262,6 +285,7 @@ def _classify(record, profile, experience, now, is_review):
         "deadline_timezone": deadline_timezone,
         "start_date": record.get("start_date"),
         "end_date": record.get("end_date"),
+        **({"placement_schedule": schedule} if schedule else {}),
         "date_conflict": date_conflict,
         "application_window": window,
         "ready_to_apply": window in ("open", "rolling") and not date_conflict,

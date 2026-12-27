@@ -117,7 +117,7 @@ class WeeklyVerification(unittest.TestCase):
         }]})
         self.page = (self.stub.parent / 'cern-openlab-2027.html').read_text(encoding='utf-8')
         self.profile = {
-            'degree_level': 'bachelor', 'cern_openlab_2027_related_degree': True,
+            'degree_level': 'bachelor', 'phd_candidate': False, 'cern_openlab_2027_related_degree': True,
             'strong_computing_profile': True, 'cern_openlab_2027_full_time_academic_years': 3,
             'cern_openlab_2027_full_time_throughout': True, 'good_english': True,
             'cern_worked_over_three_months': False, 'cern_previous_summer_student': False,
@@ -144,6 +144,50 @@ class WeeklyVerification(unittest.TestCase):
         self.assertEqual(len(record['eligibility_evidence']), 5)
         self.assertEqual(record['eligibility_evidence'][2]['quote'], 'You have a good knowledge of English.')
         self.assertTrue(any('all nationalities' in item['evidence']['quote'] for item in entry['eligibility']))
+        rule, = [item for item in entry['eligibility'] if item['label'] == 'Not a PhD candidate']
+        self.assertIn('(not a PhD candidate)', rule['evidence']['quote'])
+
+    def test_openlab_schedule_and_fit_are_separate_from_confirmed_date_conflicts(self):
+        self.setup_openlab()
+        self.assertEqual(self.run_weekly(mode=None).returncode, 0)
+        profile = {**self.profile, 'experience': ['computing projects']}
+        for conflict, ready in ((None, True), ('private detail', True), (True, False)):
+            with self.subTest(conflict=conflict):
+                self.put('profile.json', {**profile, 'confirmed_date_conflicts': {self.openlab_id: conflict}})
+                entry, = self.shortlist()['open']
+                self.assertEqual(entry['ready_to_apply'], ready)
+                self.assertEqual(entry['date_conflict'], None if ready else 'Confirmed applicant schedule conflict.')
+                self.assertIsNone(entry['start_date'])
+                self.assertIsNone(entry['end_date'])
+                self.assertEqual(entry['placement_schedule']['ideal_start_date'], '2027-06-21')
+                self.assertEqual(entry['placement_schedule']['duration_months'], 2)
+                self.assertEqual(entry['placement_schedule']['ideal_start_evidence']['quote'], 'Ideal Start Date: 21/6/27')
+                self.assertIn('Matched 1 of 2', entry['score_explanation'])
+                self.assertNotIn('private detail', json.dumps(entry))
+        record, = json.loads((self.directory / 'generated-evidence.json').read_bytes())['opportunities']
+        self.assertEqual(record['experience_evidence']['computing projects']['quote'], record['research_evidence']['quote'])
+        self.assertNotIn('date_conflict', record)
+
+    def test_missing_optional_extractor_holds_generic_lead_without_suppressing_openlab(self):
+        generic_url = self.url
+        discovery = json.loads((self.directory / 'discovery.json').read_bytes())
+        self.setup_openlab()
+        openlab = json.loads((self.directory / 'discovery.json').read_bytes())
+        discovery['leads'].extend(openlab['leads'])
+        self.put('discovery.json', discovery)
+        self.put('verification-approvals.json', {
+            'lab--summer-2027': {'official': generic_url}, self.openlab_id: {'official': self.url},
+        })
+        self.put('profile.json', {'private_sentinel': 'never print this'})
+        result = self.run_weekly(mode=None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {'verified': 1, 'held': 1})
+        output = (self.directory / 'generated-evidence.json').read_text()
+        self.assertNotIn('private_sentinel', output + result.stdout + result.stderr)
+        outcomes = {item['id']: item for item in json.loads(output)['outcomes']}
+        self.assertEqual(outcomes[self.openlab_id]['status'], 'confirmed')
+        self.assertEqual(outcomes['lab--summer-2027']['status'], 'held')
+        self.assertIn('FELLOWSHIPS_EXTRACTOR_ARGV', outcomes['lab--summer-2027']['reason'])
 
     def test_openlab_holds_missing_or_changed_rules_and_removes_previous_record(self):
         self.setup_openlab()
@@ -162,6 +206,9 @@ class WeeklyVerification(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout), {'verified': 0, 'held': 1})
                 self.assertEqual(self.shortlist()['open'], [])
+                outcome, = json.loads((self.directory / 'generated-evidence.json').read_bytes())['outcomes']
+                self.assertEqual(outcome['status'], 'held')
+                self.assertIn('changed or unsupported', outcome['reason'])
 
     def test_openlab_requires_the_exact_approval(self):
         self.setup_openlab()
@@ -170,13 +217,16 @@ class WeeklyVerification(unittest.TestCase):
             result = self.run_weekly(mode=None, pages={})
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout), {'verified': 0, 'held': 1})
+            outcome, = json.loads((self.directory / 'generated-evidence.json').read_bytes())['outcomes']
+            self.assertEqual(outcome['status'], 'held')
+            self.assertIn('approval' if approvals else 'Unapproved', outcome['reason'])
 
     def test_openlab_distinguishes_missing_mismatched_and_known_profile_values(self):
         self.setup_openlab()
         result = self.run_weekly(mode=None)
         self.assertEqual(result.returncode, 0, result.stderr)
         for field, mismatch in (
-            ('degree_level', 'phd'), ('cern_openlab_2027_related_degree', False),
+            ('degree_level', 'phd'), ('phd_candidate', True), ('cern_openlab_2027_related_degree', False),
             ('strong_computing_profile', False), ('cern_openlab_2027_full_time_academic_years', 2),
             ('cern_openlab_2027_full_time_throughout', False), ('good_english', False),
             ('cern_worked_over_three_months', True), ('cern_previous_summer_student', True),
@@ -186,10 +236,19 @@ class WeeklyVerification(unittest.TestCase):
                 self.assertEqual(self.shortlist()['counts']['unresolved'], 1)
                 self.put('profile.json', {**self.profile, field: mismatch})
                 self.assertEqual(self.shortlist()['counts']['ineligible'], 1)
-        for field, invalid in (('cern_previous_summer_student', 0),
+        for field, invalid in (('cern_previous_summer_student', 0), ('phd_candidate', 0),
                                ('cern_openlab_2027_full_time_academic_years', '3')):
             self.put('profile.json', {**self.profile, field: invalid})
             self.assertEqual(self.shortlist()['counts']['unresolved'], 1)
+
+    def test_previous_openlab_evidence_without_candidacy_rule_requires_refresh(self):
+        self.setup_openlab()
+        self.assertEqual(self.run_weekly(mode=None).returncode, 0)
+        output = json.loads((self.directory / 'generated-evidence.json').read_bytes())
+        record, = output['opportunities']
+        record['requirements'] = [rule for rule in record['requirements'] if rule['field'] != 'phd_candidate']
+        self.put('generated-evidence.json', {'opportunities': [record], 'drafts': []})
+        self.assertEqual(self.shortlist()['counts']['unresolved'], 1)
 
     def test_openlab_closes_at_the_geneva_cutoff(self):
         from datetime import datetime
@@ -215,6 +274,9 @@ class WeeklyVerification(unittest.TestCase):
         self.assertEqual(output['opportunities'], [])
         draft, = output['drafts']
         self.assertEqual(draft['status'], 'unverified')
+        outcome, = output['outcomes']
+        self.assertEqual(outcome['status'], 'draft')
+        self.assertIn('review', outcome['reason'])
         self.assertEqual(draft['evidence']['application']['url'], 'https://careers.cern/jobs/summer-2027/apply')
         self.assertEqual(draft['evidence']['eligibility'][1]['quote'],
                          'You have completed at least six semesters of full-time studies.')

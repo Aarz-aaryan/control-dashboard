@@ -16,7 +16,7 @@ import sys
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
-from fellowships import GENERATED_FILE, SEASON_MONTH, intake_label
+from fellowships import GENERATED_FILE, OPENLAB_ID, SEASON_MONTH, intake_label
 from fellowships_discovery import _data_dir, load_discovery, write_private_json
 from fellowships_research import NoRedirect, SEARXNG_URL_ENV, TOPICS, search_public
 
@@ -164,7 +164,6 @@ class PageBlocks(HTMLParser):
             self.parts.append(data)
 
 
-OPENLAB_ID = 'cern-openlab--summer-2027'
 OPENLAB_URL = ('https://jobs.smartrecruiters.com/CERN/'
                '744000159596524-cern-openlab-summer-student-programme-2027')
 OPENLAB_TITLE = 'CERN OPENLAB Summer Student Programme 2027'
@@ -191,6 +190,9 @@ OPENLAB_QUALIFICATIONS = [
 ]
 OPENLAB_FIELD = 'You are currently pursuing a degree in IT, Computer Science or related field.'
 OPENLAB_RESEARCH = 'Contribute to a technical or scientific project within a computing team at CERN.'
+OPENLAB_TEAMWORK = 'Ability to communicate and work in a team.'
+OPENLAB_IDEAL_START = 'Ideal Start Date: 21/6/27'
+OPENLAB_DURATION = 'Contract duration (in months): 2'
 OPENLAB_PAID = 'A 94 CHF per calendar day (tax free) subsistence allowance.'
 OPENLAB_DEADLINE = 'Application Deadline: 21/01/27 at 23:59 (Geneva time)'
 OPENLAB_CUTOFF = '2027-01-21T23:59:00+01:00'
@@ -210,13 +212,13 @@ OPENLAB_JOB = [
     ('li', 'You are open to exploring new ideas and perspectives.'),
     ('p', 'Your skills:'), ('li', 'Fundamental understanding of your field of study.'),
     ('li', 'Enthusiasm, curiosity and a proactive approach to learning.'),
-    ('li', 'Ability to communicate and work in a team.'),
+    ('li', OPENLAB_TEAMWORK),
     ('li', 'Adaptability, openness and a collaborative mindset.'),
 ]
 OPENLAB_ADDITIONAL = [
     ('h2', 'Additional Information'), ('p', OPENLAB_DEADLINE), ('p', 'Employment Conditions:'),
-    ('li', 'Ideal Start Date: 21/6/27'), ('li', 'Weekly Hours: 40'),
-    ('li', 'Contract duration (in months): 2'), ('li', 'Job Flexibility: Fully Onsite'),
+    ('li', OPENLAB_IDEAL_START), ('li', 'Weekly Hours: 40'),
+    ('li', OPENLAB_DURATION), ('li', 'Job Flexibility: Fully Onsite'),
     ('p', 'Global Benefits'), ('li', OPENLAB_PAID),
     ('li', 'Coverage by CERN’s comprehensive Health Insurance scheme (contribution already deducted from '
            'allowance). The few students who are paid directly from a national funding agency have to come '
@@ -295,6 +297,7 @@ def openlab_candidate(lead, text, stamp):
 
     rules = [
         ('Bachelor’s or Master’s degree', 'degree_level', 'in', ['bachelor', 'master'], OPENLAB_DEGREE),
+        ('Not a PhD candidate', 'phd_candidate', 'is', False, OPENLAB_DEGREE),
         ('Degree in IT, computer science or a related field', 'cern_openlab_2027_related_degree',
          'is', True, OPENLAB_FIELD),
         ('Strong computing profile', 'strong_computing_profile', 'is', True, OPENLAB_DEGREE),
@@ -309,6 +312,7 @@ def openlab_candidate(lead, text, stamp):
          'is', False, OPENLAB_PRIOR),
         ('All nationalities welcome', None, 'unrestricted', None, OPENLAB_NATIONALITIES),
     ]
+    fit = {'computing projects': quote(OPENLAB_RESEARCH), 'team collaboration': quote(OPENLAB_TEAMWORK)}
     return {
         'id': OPENLAB_ID, 'title': OPENLAB_TITLE, 'organisation': 'CERN',
         'official_domain': exact_https(OPENLAB_URL), 'official_url': OPENLAB_URL, 'application_url': OPENLAB_URL,
@@ -316,6 +320,11 @@ def openlab_candidate(lead, text, stamp):
         'application_window': 'closed' if stamp >= datetime.fromisoformat(OPENLAB_CUTOFF) else 'open',
         'deadline': '2027-01-21', 'deadline_timezone': 'Europe/Zurich', 'deadline_at': OPENLAB_CUTOFF,
         'lead_urls': [OPENLAB_URL], 'reviewed_at': stamp.isoformat(),
+        'placement_schedule': {
+            'ideal_start_date': '2027-06-21', 'duration_months': 2,
+            'ideal_start_evidence': quote(OPENLAB_IDEAL_START), 'duration_evidence': quote(OPENLAB_DURATION),
+        },
+        'experience_signals': list(fit), 'experience_evidence': fit,
         'paid_evidence': quote(OPENLAB_PAID), 'research_evidence': quote(OPENLAB_RESEARCH),
         'intake_evidence': quote(OPENLAB_TITLE), 'deadline_evidence': quote(OPENLAB_DEADLINE),
         'window_evidence': quote(app[0]), 'application_evidence': quote(app[0]),
@@ -535,6 +544,10 @@ def run(directory, fetch, search, clock):
             raise ValueError('duplicate discovery lead ID')
         leads[lead['id']] = lead
     records, texts, drafts = [], [], []
+    outcomes = {lead_id: ('held', 'Unapproved: add an exact official URL after review.') for lead_id in leads}
+    confirmed = ('confirmed', 'Official source evidence confirmed; applicant eligibility is checked separately.')
+    unsupported = ('held', 'Official evidence changed or unsupported; review the approved page.')
+    extractor_config = os.environ.get(EXTRACTOR_ENV)
     argv = None
     for lead_id, approval in approvals.items():
         if lead_id not in leads:
@@ -545,29 +558,44 @@ def run(directory, fetch, search, clock):
                 text = fetch(url)
                 if record := openlab_candidate(leads[lead_id], text, clock()):
                     records.append(record)
+                    outcomes[lead_id] = confirmed
+                else:
+                    outcomes[lead_id] = unsupported
+            else:
+                outcomes[lead_id] = ('held', 'CERN Openlab approval must match the exact lead ID and URL with no fallback.')
+            continue
+        if extractor_config is None:
+            outcomes[lead_id] = ('held', f'No extractor configured; set {EXTRACTOR_ENV} to check this lead.')
             continue
         if argv is None:
-            argv = json.loads(os.environ.get(EXTRACTOR_ENV, 'null'))
+            argv = json.loads(extractor_config)
             if (not isinstance(argv, list) or not argv or not all(isinstance(arg, str) and arg for arg in argv)
                     or not os.path.isabs(argv[0])):
                 raise ValueError(f'set {EXTRACTOR_ENV} to a JSON argv array with an absolute executable')
         text = fetch(url)
         stamp = clock()
+        outcomes[lead_id] = unsupported
         if isinstance(text, str) and text.lstrip('\ufeff \r\n\t').startswith('<'):
             draft = html_draft(leads[lead_id], url, text, stamp, argv)
             if draft is not None:
                 drafts.append(draft)
+                outcomes[lead_id] = ('draft', 'HTML draft only; review the official evidence before promotion.')
             continue
         checked = candidate(leads[lead_id], approval, page_lines(text), stamp, fetch, search, clock)
         if checked is not None:
             record, fallback_text = checked
             records.append(record)
+            outcomes[lead_id] = confirmed
             texts.append(text)
             if fallback_text is not None:
                 texts.append(fallback_text)
     if texts:
         extract(texts, argv)
-    write_private_json(directory / GENERATED_FILE, {'opportunities': records, 'drafts': drafts})
+    write_private_json(directory / GENERATED_FILE, {
+        'opportunities': records, 'drafts': drafts,
+        'outcomes': [{'id': lead_id, 'status': status, 'reason': reason}
+                     for lead_id, (status, reason) in outcomes.items()],
+    })
     return {'verified': len(records), 'held': len(leads) - len(records)}
 
 
