@@ -164,3 +164,10 @@
     font-size: .7rem;
     color: var(--text-muted);
 }
+
+#panel-fellowships .fellowship-receipt {
+    display: inline-block;
+    margin-top: 4px;
+    font-size: .7rem;
+    color: var(--sky);
+}

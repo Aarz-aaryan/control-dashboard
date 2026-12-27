@@ -2,8 +2,9 @@
 
 Status is operator-owned state, so it lives in its own file. A discovery
 refresh rewrites source.json; it never touches status.json. Each entry records
-where the value came from: "manual" for a change made in the tab today, an
-email-driven source name later.
+where the value came from: "manual" for a change made in the tab, "email" for a
+matched receipt. A receipt-driven entry also keeps the matched message, so the
+tab can link back to the mail that changed it.
 """
 import json
 import os
@@ -38,7 +39,7 @@ def load_status(data_dir=None):
     return _entries(document)
 
 
-def set_status(opportunity_id, status, data_dir=None, now=None, source=MANUAL):
+def set_status(opportunity_id, status, data_dir=None, now=None, source=MANUAL, receipt=None):
     """Record one status change and return the stored entry.
 
     A malformed status file raises instead of being overwritten, so operator
@@ -51,6 +52,8 @@ def set_status(opportunity_id, status, data_dir=None, now=None, source=MANUAL):
         raise ValueError("source must be a non-empty string")
     moment = now or datetime.now(timezone.utc)
     entry = {"status": status, "source": source, "updated_at": moment.isoformat()}
+    if receipt is not None:
+        entry["receipt"] = _receipt(receipt)
     with _lock:
         entries = load_status(data_dir)
         entries[identifier] = entry
@@ -96,8 +99,31 @@ def _entries(document):
         updated_at = entry.get("updated_at")
         if not isinstance(source, str) or not isinstance(updated_at, str):
             raise ValueError("status entry for " + identifier + " has no provenance")
-        entries[identifier] = {"status": entry["status"], "source": source, "updated_at": updated_at}
+        record = {"status": entry["status"], "source": source, "updated_at": updated_at}
+        if "receipt" in entry:
+            record["receipt"] = _receipt(entry["receipt"])
+        entries[identifier] = record
     return entries
+
+
+def _receipt(value):
+    """Return the matched message as {message_id, link, received_at}.
+
+    A receipt that does not name its message cannot be shown or audited, so it
+    is rejected rather than stored half-formed.
+    """
+    if not isinstance(value, dict):
+        raise ValueError("receipt must be an object")
+    message_id = value.get("message_id")
+    received_at = value.get("received_at")
+    link = value.get("link")
+    if not isinstance(message_id, str) or not message_id.strip():
+        raise ValueError("receipt must name its message")
+    if not isinstance(received_at, str) or not received_at.strip():
+        raise ValueError("receipt must name when the message arrived")
+    if link is not None and not isinstance(link, str):
+        raise ValueError("receipt link must be a string")
+    return {"message_id": message_id, "link": link, "received_at": received_at}
 
 
 def _write(path, entries):

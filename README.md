@@ -263,12 +263,12 @@ The private data directory holds three files and is never committed:
 |------|----------|
 | `source.json` | Operator capture of official pages: paid/research flags, intake, deadline, application link, quoted requirements. |
 | `profile.json` | Applicant citizenship, graduation year, availability and experience signals. |
-| `status.json` | Application status per opportunity id: `not_applied`, `applied` or `heard_back`, with its source and update time. |
+| `status.json` | Application status per opportunity id: `not_applied`, `applied` or `heard_back`, with its source and update time. A matched email also keeps its message id, link and arrival time. |
 
 Each visible card carries three controls: Not applied, Applied and Heard back. A
 change writes `status.json` only, so a discovery refresh cannot overwrite it, and
 intake availability stays separate. Every status records its source: `manual`
-for a change made in the tab, and a named source later for a mail-driven update.
+for a change made in the tab, and `email` for a matched receipt.
 
 Set `FELLOWSHIPS_DATA_DIR` in the private systemd EnvironmentFile. The default is
 `~/fellowships`. A missing directory reports unconfigured and unreadable JSON
@@ -283,7 +283,37 @@ body that is not JSON returns 400 and writes nothing. A broken `status.json`
 reports `status_error` and leaves the shortlist visible; a status write then
 refuses to run, so recorded history is never replaced by guesswork.
 
-Tests: `python3 -m unittest tests.test_fellowships tests.test_fellowships_status -v`
+### Email receipts
+
+`fellowships_mail.py` reads a mailbox through a read-only adapter that the caller
+injects. The intake asks only for messages, so a poll cannot send, move, label or
+delete mail. The `run_intake(adapter, now=...)` call returns one result per new
+message with the outcome `applied`, `preserved`, `ambiguous`, `unmatched` or
+`ignored`, so an operator can see why a status did not change.
+
+Four rules decide a status change:
+
+1. Read only messages that arrive after the last check. The checkpoint `mail.json`
+   holds the last arrival time and the ids already handled, so a repeat poll, a
+   restart or a redelivered message changes nothing twice.
+2. Change a status only for an explicit receipt statement, such as "we have
+   received your application". A message that also names a decision is ignored.
+3. Require the sender domain to name one visible opportunity. An exact host match
+   wins; a shared parent domain that covers several intakes stays `ambiguous` for
+   review and writes nothing.
+4. Never overwrite a manual correction. A receipt against a `manual` entry reports
+   `preserved` and leaves the operator value in place.
+
+A matched receipt shows its link on the card. Only an `https` link is offered, and
+the anchor opens with `rel="noopener noreferrer"`. A broken `mail.json` raises and
+is left untouched, like a broken `status.json`.
+
+**Activation is withheld.** No mailbox adapter is verified in this repository, so
+nothing calls the intake on a schedule. Do not enable it until a real adapter
+passes the same tests against a real mailbox: explicit receipts, ambiguous
+matches, repeat polls, restarts and the no-mutation guarantee.
+
+Tests: `python3 -m unittest tests.test_fellowships tests.test_fellowships_status tests.test_fellowships_mail -v`
 and `node tests/test_fellowships.js`.
 
 Ticket #7 delivers this one source end to end. The weekly discovery pass, further

@@ -330,6 +330,66 @@ function testApplicationViewReportsManualProvenance() {
     console.log('ok: status provenance names who recorded the change');
 }
 
+const RECEIPT_LINK = 'https://mail.proton.me/u/0/all-mail/m-1';
+
+function testApplicationViewReportsTheMatchedReceipt() {
+    const view = applicationView({
+        status: 'applied',
+        source: 'email',
+        updated_at: '2026-12-26T09:00:00+00:00',
+        receipt: {
+            message_id: 'm-1',
+            link: RECEIPT_LINK,
+            received_at: '2026-12-26T08:00:00+00:00'
+        }
+    });
+    assert.strictEqual(view.receiptUrl, RECEIPT_LINK);
+    assert.strictEqual(view.receiptDate, '2026-12-26');
+    assert.strictEqual(applicationView({status: 'applied', source: 'email'}).receiptUrl, null);
+    const unsafe = applicationView({
+        status: 'applied',
+        source: 'email',
+        receipt: {message_id: 'm-2', link: 'javascript:alert(1)', received_at: '2026-12-26T08:00:00+00:00'}
+    });
+    assert.strictEqual(unsafe.receiptUrl, null, 'only an https receipt is linkable');
+    console.log('ok: a matched receipt exposes only a safe link');
+}
+
+function testPanelLinksToTheMatchedReceipt() {
+    const served = clone(okPayload);
+    served.open[0].application = {
+        status: 'applied',
+        source: 'email',
+        updated_at: '2026-12-26T09:00:00+00:00',
+        receipt: {
+            message_id: 'm-1',
+            link: RECEIPT_LINK,
+            received_at: '2026-12-26T08:00:00+00:00'
+        }
+    };
+    served.open[1].application = {
+        status: 'applied',
+        source: 'email',
+        updated_at: '2026-12-26T09:00:00+00:00',
+        receipt: {message_id: 'm-2', link: 'javascript:alert(1)', received_at: '2026-12-26T08:00:00+00:00'}
+    };
+    const {elements} = runPanel(async () => ({ok: true, json: async () => served}));
+    return settle().then(() => {
+        let link = null;
+        let unsafe = null;
+        walk(elements['fellowships-open'], candidate => {
+            if (candidate.href === RECEIPT_LINK) link = candidate;
+            if (candidate.href && candidate.href.indexOf('javascript:') === 0) unsafe = candidate;
+        });
+        assert.ok(link, 'the matched receipt is linked from its card');
+        assert.match(textOf(link), /matched email/i);
+        assert.strictEqual(link.attributes.target, '_blank');
+        assert.strictEqual(link.attributes.rel, 'noopener noreferrer');
+        assert.strictEqual(unsafe, null, 'an unsafe receipt link is not rendered');
+        console.log('ok: the card links to the matched email and refuses an unsafe link');
+    });
+}
+
 function testPanelMarksAnApplicationApplied() {
     const posts = [];
     let served = clone(okPayload);
@@ -402,10 +462,12 @@ testBrokenEntryIsDropped();
 testEmptyPayload();
 testApplicationViewDefaultsToNotApplied();
 testApplicationViewReportsManualProvenance();
+testApplicationViewReportsTheMatchedReceipt();
 
 Promise.resolve()
     .then(testPanelRendersConfirmedEntries)
     .then(testPanelReportsAnUnavailableSource)
+    .then(testPanelLinksToTheMatchedReceipt)
     .then(testPanelMarksAnApplicationApplied)
     .then(testPanelReportsAFailedStatusWrite)
     .then(() => console.log('all fellowships view tests passed'))

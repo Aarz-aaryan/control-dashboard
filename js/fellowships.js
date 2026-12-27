@@ -49,12 +49,25 @@ function verifiedItems(items) {
 
 // Application status is operator-owned state that arrives beside the shortlist.
 // A record carries {status, source, updated_at}; an absent or broken record is
-// simply not recorded yet.
+// simply not recorded yet. An email-driven record may also carry the matched
+// message, and only an https link to it is ever offered.
 const STATUS_CHOICES = [
     {value: 'not_applied', label: 'Not applied'},
     {value: 'applied', label: 'Applied'},
     {value: 'heard_back', label: 'Heard back'}
 ];
+
+function receiptLink(record) {
+    const receipt = record && record.receipt;
+    if (!receipt || typeof receipt.link !== 'string' || !receipt.link) return null;
+    return /^https:\/\//i.test(receipt.link) ? receipt.link : null;
+}
+
+function receiptDay(record) {
+    const receipt = record && record.receipt;
+    const receivedAt = receipt && typeof receipt.received_at === 'string' ? receipt.received_at : null;
+    return receivedAt && receivedAt.length >= 10 ? receivedAt.slice(0, 10) : null;
+}
 
 function applicationView(record) {
     const choice = STATUS_CHOICES.find(option => option.value === (record && record.status));
@@ -66,7 +79,9 @@ function applicationView(record) {
         recorded: Boolean(source),
         manual: source === 'manual',
         source,
-        updatedAt
+        updatedAt,
+        receiptUrl: receiptLink(record),
+        receiptDate: receiptDay(record)
     };
 }
 
@@ -166,6 +181,16 @@ if (typeof document !== 'undefined') {
             });
             group.appendChild(choices);
             group.appendChild(node('p', 'fellowship-provenance', provenanceText(view)));
+            if (view.receiptUrl) {
+                const matched = node('a', 'fellowship-receipt',
+                    view.receiptDate
+                        ? 'Open the matched email (received ' + view.receiptDate + ')'
+                        : 'Open the matched email');
+                matched.href = view.receiptUrl;
+                matched.setAttribute('target', '_blank');
+                matched.setAttribute('rel', 'noopener noreferrer');
+                group.appendChild(matched);
+            }
             return group;
         }
 
