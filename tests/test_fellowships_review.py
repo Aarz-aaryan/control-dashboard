@@ -178,7 +178,7 @@ class HoldTests(ReviewTestCase):
                   body="Applications open next week. Please confirm your attendance at the launch."),
             reply("external", sender="other.example.net", body="The panel has an update."),
             reply("waitlist", sender="example.org", body="You have been placed on the waiting list."),
-            reply("unclear", body="The panel has an update."),
+            reply("unclear", subject="Your application", body="The panel has an update."),
         ]
         fellowships_mail.run_intake(ReadOnlyInbox(messages), now=NOW, classifier=model)
 

@@ -214,7 +214,9 @@ def _handle(message, items, moment, data_dir, classifier=None, scope=None):
     receipt = _is_receipt(message)
     if not (reply or receipt or relevant):
         return {"message_id": identifier, "outcome": "ignored", "opportunities": []}
-    candidates = _candidates(items, _sender_domain(message.get("sender")))
+    sender = _sender_domain(message.get("sender"))
+    plausible = _candidates(items, sender)
+    candidates = [item["id"] for item in plausible]
     if not candidates or (scope is not None and scope not in candidates):
         return {"message_id": identifier, "outcome": "unmatched", "opportunities": []}
     kind = fellowships_review.UNCLEAR
@@ -222,18 +224,19 @@ def _handle(message, items, moment, data_dir, classifier=None, scope=None):
         kind = fellowships_review.REPLY
     elif receipt:
         kind = fellowships_review.RECEIPT
-    if len(candidates) > 1 or kind == fellowships_review.UNCLEAR:
+    match = _explicit_intake(message, statements, plausible, sender)
+    if match is None or (scope is not None and scope != match) or kind == fellowships_review.UNCLEAR:
         suggestion = fellowships_classify.suggest(
             message, unclear=kind == fellowships_review.UNCLEAR, local=outcome,
             classifier=classifier)
         fellowships_review.hold(message, candidates, kind, suggestion=suggestion, data_dir=data_dir)
         return {"message_id": identifier, "outcome": "ambiguous", "opportunities": candidates}
-    opportunity = candidates[0]
+    opportunity = match
     status = fellowships_status.HEARD_BACK if reply else fellowships_status.APPLIED
     changed = fellowships_status.apply_mail(
         opportunity, status, _receipt(message), data_dir=data_dir, now=moment, outcome=outcome)
     result = ("replied" if reply else "applied") if changed else "preserved"
-    return {"message_id": identifier, "outcome": result, "opportunities": candidates}
+    return {"message_id": identifier, "outcome": result, "opportunities": [opportunity]}
 
 
 def _visible_items(now, data_dir):
@@ -244,20 +247,43 @@ def _visible_items(now, data_dir):
 
 
 def _candidates(items, sender_domain):
-    """Return the visible opportunities the sender's domain names, in tab order.
-
-    An exact host match is the strongest signal. Only when no host matches does a
-    parent domain count, and a parent that covers several intakes stays ambiguous
-    so a shared relay cannot mark the wrong application.
-    """
+    """Return plausible intakes without settling attribution by host."""
     if not sender_domain:
         return []
-    hosts = [(item["id"], _host(item.get("official_url"))) for item in items]
-    exact = [identifier for identifier, host in hosts if host == sender_domain]
-    if exact:
-        return exact
-    suffix = "." + sender_domain
-    return [identifier for identifier, host in hosts if host and host.endswith(suffix)]
+    return [item for item in items if (host := _host(item.get("official_url")))
+            and (host == sender_domain or host.endswith("." + sender_domain)
+                 or sender_domain.endswith("." + host))]
+
+
+def _contains(text, phrase):
+    if not phrase:
+        return False
+    return bool(re.search(r"(?<!\w)" + re.escape(phrase.casefold()) + r"(?!\w)", text.casefold()))
+
+
+def _explicit_intake(message, statements, candidates, sender):
+    """Require an intake subject or a stated title and round, not just a host."""
+    matches = []
+    for item in candidates:
+        title, intake = item["title"], item["intake"]
+        round_words = intake.split()
+        has_round = len(round_words) == 2 and round_words[1].isdigit()
+        subject_match = _contains(message.get("subject") or "", item["mail_history_subject"])
+        title_match = has_round and any(
+            _contains(line, title) and all(_contains(line, word) for word in round_words)
+            for line in statements)
+        if subject_match or title_match:
+            matches.append(item)
+    if len(matches) != 1:
+        return None
+    match, = matches
+    host = _host(match["official_url"])
+    if len(candidates) > 1 and host.endswith("." + sender):
+        return None  # Shared parent relay.
+    if any(item is not match and item["intake"] == match["intake"]
+           and _host(item["official_url"]) == host for item in candidates):
+        return None  # A title or subtitle cannot settle overlapping rounds on one host.
+    return match["id"]
 
 
 def _sender_domain(sender):

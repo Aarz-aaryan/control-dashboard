@@ -48,7 +48,7 @@ def receipt(message_id="m-1", sender="research.example.org", received_at=RECEIVE
 
 
 def reply(message_id="m-1", sender="research.example.org", received_at=RECEIVED,
-          subject="Your application", body="", link=LINK):
+          subject="Your application — Summer Research Fellowship 2027", body="", link=LINK):
     return {
         "id": message_id,
         "received_at": received_at,
@@ -147,6 +147,39 @@ class ExplicitReceiptTests(MailTestCase):
             "receipt": {"message_id": "m-1", "link": LINK, "received_at": RECEIVED},
         })
 
+    def test_domain_alone_holds_even_a_single_plausible_intake(self):
+        message = receipt()
+        message["body"] = "We have received your application."
+        report = fellowships_mail.run_intake(ReadOnlyInbox([message]), now=NOW)
+        self.assertEqual(self.outcomes(report), ["ambiguous"])
+        self.assertEqual(self.entry(self.payload())["application"], UNSET)
+
+    def test_overlapping_rounds_on_one_host_do_not_resolve_by_subtitle(self):
+        path = os.path.join(self.dir, fellowships.SOURCE_FILE)
+        with open(path, encoding="utf-8") as handle:
+            source = json.load(handle)
+        first = source["opportunities"][0]
+        first["title"] += ": Laboratory track"
+        source["opportunities"].append({**first, "id": "alternate-track",
+            "title": "Summer Research Fellowship 2027: Field track"})
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(source, handle)
+        message = receipt(subject=first["title"])
+        report = fellowships_mail.run_intake(ReadOnlyInbox([message]), now=NOW)
+        self.assertEqual(self.outcomes(report), ["ambiguous"])
+        self.assertEqual(set(report["results"][0]["opportunities"]), {MARKED, "alternate-track"})
+
+    def test_a_reply_can_name_a_tracked_closed_round_on_a_shared_host(self):
+        closed_id = "closed-round-2026"
+        fellowships_status.set_status(closed_id, fellowships_status.APPLIED,
+                                      now=datetime(2026, 11, 1, tzinfo=timezone.utc))
+        message = reply(subject="Summer Research Fellowship 2026", body=REPLY["offer"])
+        report = fellowships_mail.run_intake(ReadOnlyInbox([message]), now=NOW)
+        self.assertEqual(self.outcomes(report), ["replied"])
+        self.assertEqual(report["results"][0]["opportunities"], [closed_id])
+        self.assertEqual(self.payload()["closed"][0]["application"]["outcome"], "offer")
+        self.assertEqual(self.entry(self.payload())["application"], UNSET)
+
     def test_a_message_from_an_unrelated_sender_changes_nothing(self):
         report = fellowships_mail.run_intake(
             ReadOnlyInbox([receipt(sender="unrelated.example")]), now=NOW)
@@ -180,7 +213,7 @@ class ExplicitReceiptTests(MailTestCase):
         self.assertEqual(self.entry(self.payload())["application"]["status"], "applied")
 
     def test_a_decision_message_is_read_as_a_reply_not_a_receipt(self):
-        decision = receipt(subject="Your application has been received")
+        decision = receipt(subject="Summer Research Fellowship 2027: Your application has been received")
         decision["body"] = ("We have received your application. We would like to "
                            "invite you to an interview in February.")
 
@@ -206,7 +239,7 @@ class ExplicitReceiptTests(MailTestCase):
         for index, body in enumerate(boilerplate):
             with self.subTest(body=body):
                 message = receipt(
-                    message_id="m-" + str(index),
+                    message_id="m-" + str(index), subject="Summer Research Fellowship 2027",
                     received_at="2026-12-26T08:0" + str(index) + ":00+00:00")
                 message["body"] = body
                 inbox.messages.append(message)
@@ -234,6 +267,7 @@ class CheckpointTests(MailTestCase):
         fellowships_mail.run_intake(inbox, now=NOW)
         inbox.messages.append(receipt(
             message_id="m-2", sender="europe.example.org",
+            subject="Undergraduate Research Studentship Summer 2027",
             received_at="2026-12-28T08:00:00+00:00"))
 
         report = fellowships_mail.run_intake(inbox, now=LATER)
