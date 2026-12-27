@@ -1,0 +1,204 @@
+"""The read-only Proton adapter behind the Fellowships intake (ticket #10).
+
+ProtonLite is the installed API client. This module wraps one Proton label in a
+narrow read-only view: it lists summaries and reads bodies, and nothing else.
+The intake in :mod:`fellowships_mail` stays the only code that decides a status.
+
+The scan is new-only by default. The first run records the newest arrival as an
+anchor and reads nothing, so an old receipt cannot mark an application twice. A
+scan that cannot see the whole span it was asked for raises :class:`ScanError`,
+and the intake then leaves the cursor where it was.
+
+Run it once per schedule::
+
+    /path/to/uv/tools/protonlite/bin/python -m fellowships_mail_proton
+
+ProtonLite lives in its own uv tool environment, so a scheduled run must use that
+interpreter; the module imports it only when it opens a session.
+"""
+import argparse
+import json
+import os
+import sys
+from datetime import datetime, timezone
+from urllib.parse import quote
+
+import fellowships_mail
+
+DEFAULT_LABEL = "inbox"
+PAGE_LIMIT = 150
+PAGE_CAP = 100
+LINK_ROOT = "https://mail.proton.me/u/0/all-mail/"
+SESSION_ENV = "FELLOWSHIPS_PROTON_SESSION"
+LABEL_ENV = "FELLOWSHIPS_PROTON_LABEL"
+
+SKIPPED = "skipped"
+
+
+class ScanError(RuntimeError):
+    """The scan was not complete, so the intake must not move its cursor."""
+
+
+def arrival(epoch):
+    """Return a message time as an ISO-8601 UTC stamp, the cursor's own format."""
+    if not isinstance(epoch, int) or isinstance(epoch, bool):
+        raise ScanError("a message time must be a whole epoch second, not " + repr(epoch))
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat()
+
+
+def boundary(stamp):
+    """Return the cursor as epoch seconds. An unreadable cursor stops the scan."""
+    if stamp is None:
+        return None
+    try:
+        moment = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError) as error:
+        raise ScanError("the checkpoint cursor is not a timestamp: " + repr(stamp)) from error
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.timestamp()
+
+
+def thread_link(summary):
+    """Return the stable https link to a message thread, or None without one.
+
+    The thread id is the anchor Proton keeps across a keyword search, so the link
+    still finds the message when the operator opens it later.
+    """
+    thread = getattr(summary, "conversation_id", "") or ""
+    if not isinstance(thread, str) or not thread.strip():
+        return None
+    return LINK_ROOT + quote(thread.strip(), safe="")
+
+
+class ProtonInbox:
+    """One Proton label, seen through the two read calls the intake needs."""
+
+    def __init__(self, client, *, label=DEFAULT_LABEL, backfill=False,
+                 page_limit=PAGE_LIMIT, page_cap=PAGE_CAP):
+        self.client = client
+        self.label = label
+        self.backfill = backfill
+        self.page_limit = min(max(int(page_limit), 1), PAGE_LIMIT)
+        self.page_cap = min(max(int(page_cap), 1), PAGE_CAP)
+
+    def newest(self):
+        """Return (id, received_at) of the newest message, or None for an empty label."""
+        batch = self.client.list_messages(label=self.label, limit=1, page=0)
+        if not batch:
+            return None
+        summary = batch[0]
+        return summary.id, arrival(summary.time)
+
+    def fetch_messages(self, since=None):
+        """Return the messages after the cursor, oldest first.
+
+        A message that arrived in the same second as the cursor comes back, so a
+        second arrival in that second cannot be lost; the checkpoint drops the
+        one it already handled.
+        """
+        if since is None and not self.backfill:
+            raise ScanError(
+                "no checkpoint cursor yet; seed the checkpoint or run with --backfill")
+        found = self._scan(boundary(since))
+        rows = [self._message(summary) for summary in found]
+        return sorted(rows, key=lambda row: (row["received_at"], row["id"]))
+
+    def _scan(self, since):
+        seen = set()
+        found = []
+        for page in range(self.page_cap):
+            batch = self.client.list_messages(label=self.label, limit=self.page_limit, page=page)
+            signature = tuple(summary.id for summary in batch)
+            if signature in seen:
+                raise ScanError("Proton handed back repeated page " + str(page)
+                                + "; the scan is incomplete")
+            seen.add(signature)
+            found.extend(batch)
+            if len(batch) < self.page_limit:
+                break
+            if since is not None and all(summary.time < since for summary in batch):
+                break
+        else:
+            raise ScanError("Proton paging reached " + str(self.page_cap)
+                            + " pages; the scan is incomplete")
+        if since is None:
+            return found
+        return [summary for summary in found if summary.time >= since]
+
+    def _message(self, summary):
+        identifier = summary.id
+        try:
+            read = self.client.read_message(identifier, decrypt=True)
+            body = read.text
+        except Exception as error:
+            raise ScanError("could not read message " + identifier + ": " + str(error)) from error
+        return {
+            "id": identifier,
+            "received_at": arrival(summary.time),
+            "sender": str(summary.sender),
+            "subject": summary.subject or "",
+            "body": body or "",
+            "link": thread_link(summary),
+        }
+
+
+def proton_client(session=None):
+    """Open the configured Proton session. Credentials stay inside ProtonLite."""
+    from protonlite.client import ProtonMail
+
+    if session:
+        return ProtonMail.from_session(session_path=session)
+    return ProtonMail.from_session()
+
+
+def main(argv=None, *, open_client=None, now=None, out=None, err=None):
+    """Check for new receipts once and report the outcome as JSON."""
+    parser = argparse.ArgumentParser(
+        prog="fellowships_mail_proton",
+        description="Read new Fellowships receipts from a Proton label.")
+    parser.add_argument("--data-dir", help="the folder that holds source.json and status.json")
+    parser.add_argument("--label", help="the Proton label to read (default: " + DEFAULT_LABEL + ")")
+    parser.add_argument("--session", help="the ProtonLite session file to use")
+    parser.add_argument("--backfill", action="store_true",
+                        help="read mail that waited before the first run")
+    args = parser.parse_args(argv)
+
+    report = sys.stdout if out is None else out
+    problems = sys.stderr if err is None else err
+    opener = proton_client if open_client is None else open_client
+    session = args.session or os.environ.get(SESSION_ENV) or None
+    label = args.label or os.environ.get(LABEL_ENV) or DEFAULT_LABEL
+
+    try:
+        adapter = ProtonInbox(opener(session), label=label, backfill=args.backfill)
+        checkpoint = fellowships_mail.load_checkpoint(args.data_dir)
+        if checkpoint["cursor"] is None and not args.backfill:
+            anchor = adapter.newest()
+            if anchor is None:
+                document = {"seeded": False, "cursor": None, "results": []}
+                json.dump(document, report, indent=2, sort_keys=True)
+                report.write("\n")
+                return 0
+            fellowships_mail.seed_checkpoint(anchor[1], anchor[0], args.data_dir)
+            document = {"seeded": True, "cursor": anchor[1], "results": []}
+            json.dump(document, report, indent=2, sort_keys=True)
+            report.write("\n")
+            return 0
+        intake = fellowships_mail.run_intake(adapter, data_dir=args.data_dir, now=now)
+    except Exception as error:
+        problems.write("fellowships intake failed: " + type(error).__name__
+                       + ": " + str(error) + "\n")
+        return 1
+
+    document = {"seeded": False,
+                "checked_at": intake["checked_at"],
+                "cursor": fellowships_mail.load_checkpoint(args.data_dir)["cursor"],
+                "results": intake["results"]}
+    json.dump(document, report, indent=2, sort_keys=True)
+    report.write("\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

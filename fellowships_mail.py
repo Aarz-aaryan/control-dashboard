@@ -67,6 +67,27 @@ def load_checkpoint(data_dir=None):
         return _checkpoint(json.load(handle))
 
 
+def seed_checkpoint(cursor, message_id, data_dir=None):
+    """Start the checkpoint at one known arrival so the first run reads only new mail.
+
+    The anchor message is recorded as skipped: it waited in the mailbox before the
+    intake started, so it must never move a status. Later runs read from the
+    cursor on. An existing cursor is never overwritten.
+    """
+    for value, complaint in ((cursor, "a checkpoint cursor must be a timestamp"),
+                             (message_id, "a checkpoint must name its anchor message")):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(complaint)
+    with _lock:
+        current = load_checkpoint(data_dir)
+        if current["cursor"] is not None:
+            return current
+        seeded = {"cursor": cursor,
+                  "messages": {message_id: {"received_at": cursor, "outcome": "skipped"}}}
+        _write(checkpoint_path(data_dir), seeded)
+        return seeded
+
+
 def run_intake(adapter, data_dir=None, now=None):
     """Read new messages once and apply the explicit receipts among them.
 

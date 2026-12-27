@@ -288,8 +288,8 @@ refuses to run, so recorded history is never replaced by guesswork.
 `fellowships_mail.py` reads a mailbox through a read-only adapter that the caller
 injects. The intake asks only for messages, so a poll cannot send, move, label or
 delete mail. The `run_intake(adapter, now=...)` call returns one result per new
-message with the outcome `applied`, `preserved`, `ambiguous`, `unmatched` or
-`ignored`, so an operator can see why a status did not change.
+message with the outcome `applied`, `preserved`, `ambiguous`, `unmatched`,
+`ignored` or `skipped`, so an operator can see why a status did not change.
 
 Four rules decide a status change:
 
@@ -308,12 +308,58 @@ A matched receipt shows its link on the card. Only an `https` link is offered, a
 the anchor opens with `rel="noopener noreferrer"`. A broken `mail.json` raises and
 is left untouched, like a broken `status.json`.
 
-**Activation is withheld.** No mailbox adapter is verified in this repository, so
-nothing calls the intake on a schedule. Do not enable it until a real adapter
-passes the same tests against a real mailbox: explicit receipts, ambiguous
-matches, repeat polls, restarts and the no-mutation guarantee.
+### The Proton adapter
 
-Tests: `python3 -m unittest tests.test_fellowships tests.test_fellowships_status tests.test_fellowships_mail -v`
+`fellowships_mail_proton.py` wraps one Proton label with the installed ProtonLite
+client and exposes only a list call and a read call. A scan is new-only: the first
+run records the newest arrival as an anchor and reads nothing, so mail that waited
+before the intake started is `skipped` and never moves a status. A message that
+arrived in the same second as the cursor comes back again, so a second arrival in
+that second cannot be lost; the checkpoint drops the one it already handled.
+
+The scan stops instead of guessing. A repeated page, the page cap, a message time
+that is not a whole epoch second, or a read or decrypt failure raises `ScanError`.
+The intake then leaves `mail.json` and every status untouched.
+
+Run one check:
+
+1. Open a Proton session once with ProtonLite, outside this repository.
+2. Seed the checkpoint with `--data-dir <folder>`. The first run reports
+   `"seeded": true` and changes no status.
+3. Run the same command again to read only new mail.
+4. Add `--backfill` to read the mail that already waited.
+
+ProtonLite lives in its own uv tool environment. A run must use that interpreter;
+`uv tool dir` prints the folder that holds it:
+
+```
+"$(uv tool dir)/protonlite/bin/python" -m fellowships_mail_proton \
+  --data-dir "$HOME/fellowships" --label inbox
+```
+
+The command prints one JSON document with `seeded`, `checked_at`, `cursor` and
+`results`. Exit code 0 means the check finished. Exit code 1 writes one line to
+stderr and leaves the checkpoint as it was. `--session` selects a ProtonLite
+session file; the default is ProtonLite's own. `FELLOWSHIPS_PROTON_SESSION` and
+`FELLOWSHIPS_PROTON_LABEL` set the same values from the environment. Credentials
+stay inside ProtonLite; nothing here reads or stores them.
+
+**Scheduling is not enabled.** This repository holds no timer and no cron entry.
+An operator adds one line on the host that owns the session, for a check every
+hour:
+
+```
+17 * * * * cd /path/to/dashboard && /home/you/.local/share/uv/tools/protonlite/bin/python -m fellowships_mail_proton --data-dir /home/you/fellowships >> /home/you/fellowships/mail.log 2>&1
+```
+
+A systemd timer works the same way: one `Type=oneshot` service with that command,
+and one timer with `OnCalendar=hourly`. Serialize the runs, because two scans can
+read the same message before either writes the checkpoint.
+
+Before you schedule it, run one check against the real session and read the JSON.
+The tests prove the adapter with a fake mailbox only.
+
+Tests: `python3 -m unittest tests.test_fellowships tests.test_fellowships_status tests.test_fellowships_mail tests.test_fellowships_mail_proton -v`
 and `node tests/test_fellowships.js`.
 
 Ticket #7 delivers this one source end to end. The weekly discovery pass, further
