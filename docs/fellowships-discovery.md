@@ -22,6 +22,21 @@ The pass fetches at most one configured feed or results page per source, apart f
 
 No search service runs automatically. The weekly command collects leads. An operator searches, checks evidence, and records each intake before it can reach the shortlist.
 
+### Optional targeted search
+
+Use an existing SearXNG instance that you trust. Set `FELLOWSHIPS_SEARXNG_URL` to its full search endpoint. Enable JSON in the instance's search formats. See the [SearXNG search API](https://docs.searxng.org/dev/search_api.html).
+
+```sh
+FELLOWSHIPS_SEARXNG_URL=http://127.0.0.1:8888/search \
+  timeout 30s python3 fellowships_research.py --data-dir "$HOME/fellowships" LEAD_ID citizenship
+```
+
+Use one ID from `discovery.json` and one topic: `citizenship`, `graduation-year`, `enrollment`, or `work-authorization`. Check that the saved lead title contains only public information. The command sends only that title and the fixed search terms to SearXNG. SearXNG can pass the query to external search engines.
+
+The command prints up to ten candidate URLs. It does not follow redirects, open the URLs, use snippets as evidence, read the profile, or write any files. Exit `0` means the search returned candidate URLs. Exit `1` means no usable URLs or a search error. Exit `2` means an input or configuration error. Check stderr for engine failures. No result does not mean no requirement exists.
+
+### Manual review
+
 1. Read `discovery.json` or `/api/fellowships/discovery` for leads and roundups.
 2. For a ProFellow roundup, identify an individual program before starting a review.
 3. Find the organizer's official page and application link for the exact intake.
@@ -68,6 +83,6 @@ The shortlist re-evaluates reviewed records on load. A failed discovery run does
 ## Checks
 
 ```sh
-python3 -m unittest tests.test_fellowships tests.test_fellowships_discovery tests.test_fellowships_api
+python3 -m unittest tests.test_fellowships tests.test_fellowships_discovery tests.test_fellowships_api tests.test_fellowships_research
 node tests/test_fellowships.js
 ```
