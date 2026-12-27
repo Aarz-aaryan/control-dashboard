@@ -31,7 +31,7 @@ timeout 90s python3 fellowships_discovery.py --data-dir "$HOME/fellowships" >/de
 2. Confirm that the official URL belongs to the organizer and covers that exact program and intake.
 3. If needed, confirm which fallback pages have authority for that intake and requirement.
 4. Save the exact URLs in private `verification-approvals.json` with mode `0600`.
-5. Configure one extractor in the scheduler environment.
+5. For generic HTML drafts or legacy text approvals, configure one extractor in the scheduler environment.
 6. If you approved fallbacks, set `FELLOWSHIPS_SEARXNG_URL` to your trusted search endpoint.
 
 ```json
@@ -45,13 +45,58 @@ timeout 90s python3 fellowships_discovery.py --data-dir "$HOME/fellowships" >/de
 
 An approval covers only the listed URLs, not their hosts or other paths. There is no automatic approval. Use at most eight lead approvals and three fallback URLs per lead. Unapproved leads stay outside the automatic shortlist. The fetch checks public IPv4 DNS answers, connects to a checked address with TLS verification, bypasses proxies, and refuses redirects. It accepts at most 8 KiB of UTF-8 plain text or 512,000 bytes of UTF-8 HTML per page. Use the outer `timeout` to bound the whole run, including DNS. No application URL is fetched or submitted.
 
-### HTML evidence drafts
+### CERN Openlab 2027: exact HTML approval
+
+This adapter covers only CERN's Openlab Summer Student Programme 2027 employer posting on SmartRecruiters. It does not cover other CERN programmes or years.
+
+1. Keep the data directory private (mode `0700`). Keep its JSON files private (mode `0600`).
+2. Add this entry to the `leads` array in `discovery.json`. Keep the other entries.
+
+```json
+{
+  "id": "cern-openlab--summer-2027",
+  "program": "CERN OPENLAB Summer Student Programme 2027",
+  "intake": {"season": "summer", "year": 2027},
+  "source_urls": ["https://jobs.smartrecruiters.com/CERN/744000159596524-cern-openlab-summer-student-programme-2027"]
+}
+```
+
+3. Add this exact entry to `verification-approvals.json`. Do not add a fallback to this entry.
+
+```json
+{
+  "cern-openlab--summer-2027": {
+    "official": "https://jobs.smartrecruiters.com/CERN/744000159596524-cern-openlab-summer-student-programme-2027"
+  }
+}
+```
+
+4. Set only known facts in `profile.json`. Omit unknown facts or set them to `null`.
+
+| Key | Local fact |
+| --- | --- |
+| `degree_level` | Current degree level. `bachelor` and `master` qualify; `phd` does not. |
+| `cern_openlab_2027_related_degree` | `true` for a current IT, computer science, or confirmed related degree; `false` for a confirmed unrelated degree. |
+| `strong_computing_profile` | Boolean: the applicant has a confirmed strong computing profile. |
+| `cern_openlab_2027_full_time_academic_years` | Whole academic years of full-time university studies in a qualifying field, completed by the start of summer 2027. Minimum: `3`. Do not convert terms or semesters mechanically. |
+| `cern_openlab_2027_full_time_throughout` | Boolean: full-time enrollment covers the entire placement. The posting gives a June to September range, depending on contract duration. If the dates are uncertain and full coverage cannot be confirmed, omit this fact. |
+| `good_english` | Boolean: the applicant has a confirmed good knowledge of English. |
+| `cern_worked_over_three_months` | Boolean: the applicant worked at CERN for more than three months under another status. Exactly three months does not exceed the limit. |
+| `cern_previous_summer_student` | Boolean: the applicant previously participated in the CERN Summer Student Programme. |
+
+5. Run `timeout 180s python3 fellowships_verify.py --data-dir "$HOME/fellowships"`.
+
+This path does not use an extractor, search, browser, or remote applicant data. A verified count measures source evidence, not applicant eligibility. The shortlist checks the local facts separately. All nationalities qualify without a citizenship fact. The application link opens the official posting, which contains the application button.
+
+The verifier compares normalized, ordered text blocks in Qualifications, Job Description, and Additional Information with the reviewed posting. Missing or extra text in those sections holds the lead, even when the change is harmless. The page quotes support technical or scientific project work, the 94 CHF daily allowance, and the application cutoff of 21 January 2027 at 23:59 Geneva time. The shortlist closes the window at that cutoff without waiting for the next run.
+
+### Generic HTML evidence drafts
 
 The verifier reads one `<main>` landmark with Python's `HTMLParser`. It does not run scripts, render pages, or load linked resources. It sends at most 160 text blocks to the extractor. The input contains only page text, block types, and same-host HTTPS links from that page.
 
 The verifier checks the exact program title and intake label. It requires one recognized eligibility heading and every block under it, in order. It takes the application link from the page, not from the extractor. Missing evidence leaves the lead held.
 
-HTML results are **unverified drafts** under `drafts` in `generated-evidence.json`. The shortlist reads only `opportunities`. Section coverage does not prove all rules are present or applicable. For example, CERN qualifications can refer to membership lists and conditions not represented by the local rule types. Deadline, window, and paid research quotes are leads for review, not validated facts. HTML drafts do not use fallback search. Review them before writing a manual record. No live organizer was verified.
+Generic HTML results are **unverified drafts** under `drafts` in `generated-evidence.json`. The shortlist reads only `opportunities`. Section coverage does not prove all rules are present or applicable. Deadline, window, and paid research quotes are leads for review, not validated facts. HTML drafts do not use fallback search. Review them before writing a manual record.
 
 ### Legacy plain-text verification
 
@@ -70,7 +115,7 @@ Citizenship: UK, IE
 Graduation year at most: 2028
 ```
 
-Only the two illustrated rule types are supported. At least one rule is required. HTML, PDF, prose, duplicate or unknown rules, closed or rolling intakes, and other formats go to manual review. Do not rewrite an official page into this format or treat an aggregator as the organizer. A matching schema proves only what that approved page explicitly publishes. No real organizer was verified for this change.
+Only the two illustrated rule types are supported. At least one rule is required. HTML, PDF, prose, duplicate or unknown rules, closed or rolling intakes, and other formats go to manual review. Do not rewrite an official page into this format or treat an aggregator as the organizer. A matching schema proves only what that approved page explicitly publishes.
 
 One official rule can instead read `Citizenship: see authoritative guidance` or `Graduation year: see authoritative guidance`. Only then does the verifier search for the public title, intake, and fixed requirement terms. It never uses snippets. Exactly one result must match an approved fallback URL. The fallback must publish exactly three lines: the same `Program:` line, the same `Intake:` line, and one supported rule for the named requirement. Any other result leaves the intake held. Without a configured search endpoint, referral cases stay held.
 
@@ -84,13 +129,13 @@ export FELLOWSHIPS_EXTRACTOR_ARGV='["/absolute/bin/pi","--print","--no-tools","-
 
 An external extractor uses the same contract. It must read `{"version":1,"pages":["first line\nsecond line\n"]}` from stdin and write `{"version":1,"quotes":[["first line","second line"]]}` to stdout. Configure external extractors without tools or additional context. The verifier does not sandbox an arbitrary executable. Only bounded public page bodies enter the request. Applicant facts, statuses, operator reviews, approval files, and search results do not enter it. The verifier checks all returned quotes against the corresponding page, interprets rules locally, and sets evidence URLs and times itself.
 
-HTML requests use `{"version":2,"blocks":[{"kind":"h1","quote":"Programme title"}]}`. Link blocks can include `url`. The reply has `version: 2` and the exact `evidence` keys in the example prompt. Use indexes into the supplied blocks, not copied quotes or generated rule values. Indexes do not prove the selected text supports a claim. HTML replies cannot promote leads.
+HTML requests use `{"version":2,"blocks":[{"kind":"h1","quote":"Programme title"}]}`. Link blocks can include `url`. The reply has `version: 2` and the exact `evidence` keys in the example prompt. Use indexes into the supplied blocks, not copied quotes or generated rule values. Indexes do not prove the selected text supports a claim. Generic HTML extractor replies cannot promote leads.
 
 Exit `0` reports verified and held counts and replaces only `generated-evidence.json`, even if all leads are held. Exit `2` means a fetch, input, search, or extractor failure; the prior file stays unchanged, with its original evidence dates. A successful hold removes that lead's previous generated record. Operator source records and manual reviews take precedence. The shortlist applies the 30-day review limit and compares eligibility against the local profile. Verification does not change application status or send messages.
 
 ### Offline weekly replay
 
-Run this synthetic scenario from the checkout. It executes `fellowships_verify.py --replay` in a temporary private directory with a local extractor. Legacy replay promotes one synthetic intake and rejects unsupported text. A sanitized CERN-style replay produces an HTML draft and holds incomplete or unsupported evidence.
+Run this synthetic scenario from the checkout. It executes `fellowships_verify.py --replay` in a temporary private directory with a local extractor. Legacy replay promotes one synthetic intake and rejects unsupported text. A generic CERN-style replay produces only a draft. A separate minimal fixture from the public Openlab posting tests exact approval, promotion, missing and changed rules, and local eligibility checks.
 
 ```sh
 python3 -m unittest tests.test_fellowships_verify -v

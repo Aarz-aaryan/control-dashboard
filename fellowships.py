@@ -214,7 +214,15 @@ def _classify(record, profile, experience, now, is_review):
     except (ValueError, TypeError, ZoneInfoNotFoundError):
         return UNRESOLVED, {"id": record["id"], "reason": "Invalid deadline timezone."}
     window = record.get("application_window") or "unknown"
-    if deadline is not None and deadline < now.astimezone(tz).date():
+    cutoff = record.get('deadline_at')
+    if cutoff is not None:
+        try:
+            cutoff = datetime.fromisoformat(cutoff)
+            if cutoff.tzinfo is None or cutoff.astimezone(tz).date() != deadline:
+                raise ValueError('cutoff must be a timestamp on the local deadline date')
+        except (TypeError, ValueError, OverflowError):
+            return UNRESOLVED, {"id": record["id"], "reason": "Invalid deadline timestamp."}
+    if (cutoff is not None and now >= cutoff) or (deadline is not None and deadline < now.astimezone(tz).date()):
         window = "closed"
     domain = record["official_domain"].lower()
     if is_review and (problem := _review_problem(record, domain, now, closed=window == "closed")):
@@ -298,10 +306,22 @@ def _check_requirement(requirement, profile, domain, is_review):
     if _evidence_problem(requirement.get("evidence"), domain, allow_fallback=is_review):
         return UNRESOLVED, line
     field = requirement.get("field")
+    check = requirement.get("check")
+    if check == "unrestricted" and field is None:
+        return None, line
     actual = profile.get(field) if isinstance(field, str) else None
     if actual is None:
         return UNRESOLVED, line
-    check = requirement.get("check")
+    if check == "is":
+        expected = requirement.get("value")
+        if type(actual) is not bool or type(expected) is not bool:
+            return UNRESOLVED, line
+        return (None if actual is expected else INELIGIBLE), line
+    if check == "min":
+        limit = requirement.get("value")
+        if type(limit) is not int or type(actual) is not int or actual < 0:
+            return UNRESOLVED, line
+        return (None if actual >= limit else INELIGIBLE), line
     if check == "in":
         values = requirement.get("values")
         if not isinstance(values, list) or not values:

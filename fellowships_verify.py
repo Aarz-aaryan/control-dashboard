@@ -92,6 +92,7 @@ class PageBlocks(HTMLParser):
     """Collect bounded text blocks from a single HTML main landmark."""
 
     headings = frozenset(f'h{level}' for level in range(1, 7))
+    typed = headings | {'a'}
     boundaries = headings | {'p', 'li', 'dt', 'dd', 'td', 'th', 'div', 'section', 'article', 'br', 'a'}
     excluded = {'script', 'style', 'template', 'noscript', 'svg', 'iframe', 'nav', 'footer', 'aside'}
     void = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param',
@@ -136,7 +137,7 @@ class PageBlocks(HTMLParser):
             self.active = True
         if self.active and tag in self.boundaries:
             self.flush()
-            if tag in self.headings or tag == 'a':
+            if tag in self.typed:
                 self.kind = tag
             href = attrs.get('href') if tag == 'a' else None
             if href and not any(ord(c) <= 32 for c in href):
@@ -161,6 +162,169 @@ class PageBlocks(HTMLParser):
     def handle_data(self, data):
         if self.active and not self.skipped:
             self.parts.append(data)
+
+
+OPENLAB_ID = 'cern-openlab--summer-2027'
+OPENLAB_URL = ('https://jobs.smartrecruiters.com/CERN/'
+               '744000159596524-cern-openlab-summer-student-programme-2027')
+OPENLAB_TITLE = 'CERN OPENLAB Summer Student Programme 2027'
+OPENLAB_INTAKE = {'season': 'summer', 'year': 2027}
+OPENLAB_DEGREE = ('You are a Bachelor’s or Master’s student (not a PhD candidate) with a strong computing '
+                  'profile and you have completed at least 6 semesters (3 academic years) of full-time '
+                  'university studies in one of these fields by the start of the summer.')
+OPENLAB_PRIOR = ('You have not worked at CERN for more than 3 months under any other status, and you '
+                 'have not previously participated in the Summer Student Programme at CERN.')
+OPENLAB_ENGLISH = 'You have a good knowledge of English.'
+OPENLAB_ENROLLMENT = ('You remain enrolled as a full-time student during your summer at CERN '
+                      '(between June and the end of September, depending on the contract duration).')
+OPENLAB_NATIONALITIES = '· Candidates of all nationalities are welcome to apply for this OPENLAB Summer Student Programme.'
+OPENLAB_QUALIFICATIONS = [
+    ('h2', 'Qualifications'), ('p', 'Be sure to meet the eligibility criteria:'),
+    ('li', OPENLAB_DEGREE), ('li', OPENLAB_PRIOR), ('li', OPENLAB_ENGLISH), ('li', OPENLAB_ENROLLMENT),
+    ('p', OPENLAB_NATIONALITIES),
+    ('p', 'You will need these documents (in English of French) to complete your application:'),
+    ('li', 'Your CV.'), ('li', 'An academic reference letter (dated less than 12 months).'),
+    ('li', 'An official academic transcript.'),
+    ('li', 'Certificate of Enrolment covering the full internship period '
+           '(between June and the end of September, depending on the contract duration).'),
+    ('li', 'Any document you consider relevant to your application.'),
+]
+OPENLAB_FIELD = 'You are currently pursuing a degree in IT, Computer Science or related field.'
+OPENLAB_RESEARCH = 'Contribute to a technical or scientific project within a computing team at CERN.'
+OPENLAB_PAID = 'A 94 CHF per calendar day (tax free) subsistence allowance.'
+OPENLAB_DEADLINE = 'Application Deadline: 21/01/27 at 23:59 (Geneva time)'
+OPENLAB_CUTOFF = '2027-01-21T23:59:00+01:00'
+OPENLAB_JOB = [
+    ('h2', 'Job Description'), ('p', 'What you will do?'),
+    ('p', 'You will spend your summer where science, technology and innovation meet. You will join a '
+          'multicultural team, contribute to real projects, and take part in a programme designed to expand '
+          'your knowledge and curiosity. If selected, you’ll work alongside experts and students from around '
+          'the world, making this a summer like nowhere else on Earth.'),
+    ('p', 'Your responsibilities:'), ('li', OPENLAB_RESEARCH),
+    ('li', 'Learn from lectures delivered by world-leading scientists and specialists.'),
+    ('li', 'Take part in discussions, workshops and visits to CERN’s unique facilities.'),
+    ('li', 'Share your learning and experience with peers from a wide range of backgrounds.'),
+    ('p', 'Your profile:'), ('li', OPENLAB_FIELD),
+    ('li', 'You are curious, motivated and eager to learn through hands-on work.'),
+    ('li', 'You enjoy collaborating with others in an international environment.'),
+    ('li', 'You are open to exploring new ideas and perspectives.'),
+    ('p', 'Your skills:'), ('li', 'Fundamental understanding of your field of study.'),
+    ('li', 'Enthusiasm, curiosity and a proactive approach to learning.'),
+    ('li', 'Ability to communicate and work in a team.'),
+    ('li', 'Adaptability, openness and a collaborative mindset.'),
+]
+OPENLAB_ADDITIONAL = [
+    ('h2', 'Additional Information'), ('p', OPENLAB_DEADLINE), ('p', 'Employment Conditions:'),
+    ('li', 'Ideal Start Date: 21/6/27'), ('li', 'Weekly Hours: 40'),
+    ('li', 'Contract duration (in months): 2'), ('li', 'Job Flexibility: Fully Onsite'),
+    ('p', 'Global Benefits'), ('li', OPENLAB_PAID),
+    ('li', 'Coverage by CERN’s comprehensive Health Insurance scheme (contribution already deducted from '
+           'allowance). The few students who are paid directly from a national funding agency have to come '
+           'to CERN with their own insurance coverage.'),
+    ('li', 'Travel expenses to Geneva upon joining CERN, depending on your individual circumstances.'),
+    ('li', 'An extensive physics lecture programme (students will also be able to attend a series of IT '
+           'lectures organized by Openlab).'),
+    ('li', 'Assistance to find accommodation on the CERN site or nearby.'),
+    ('p', 'More information about us, here:'), ('a', 'careers.cern'),
+]
+
+
+class OpenlabBlocks(PageBlocks):
+    """Keep the observed SmartRecruiters section boundaries and list item types."""
+
+    typed = PageBlocks.typed | {'p', 'li'}
+    section_ids = {'st-jobDescription', 'st-qualifications', 'st-additionalInformation'}
+
+    def __init__(self):
+        super().__init__(OPENLAB_URL)
+        self.section = None
+        self.sections = {}
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        if self.active and not self.skipped and tag == 'section':
+            section_id = attributes.get('id')
+            if self.section or section_id in self.sections:
+                raise ValueError('unexpected nested or duplicate posting section')
+            if section_id in self.section_ids:
+                self.flush()
+                self.section = section_id, len(self.blocks)
+        super().handle_starttag(tag, attrs)
+        if (self.active and not self.skipped and tag == 'a'
+                and attributes.get('data-sr-track') == 'apply'
+                and attributes.get('data-sr-track-position') == 'bottom'
+                and 'js-oneclick' in (attributes.get('class') or '').split() and 'href' not in attributes):
+            self.kind = 'posting-apply'
+
+    def handle_endtag(self, tag):
+        ending = self.section and self.active and not self.skipped and tag == 'section'
+        super().handle_endtag(tag)
+        if ending:
+            section, start = self.section
+            self.sections[section] = [(block['kind'], block['quote']) for block in self.blocks[start:]]
+            self.section = None
+
+
+def openlab_candidate(lead, text, stamp):
+    if (lead.get('program') != OPENLAB_TITLE or lead.get('intake') != OPENLAB_INTAKE
+            or not isinstance(text, str) or len(text.encode('utf-8')) > HTML_LIMIT):
+        return None
+    parser = OpenlabBlocks()
+    try:
+        parser.feed(text)
+        parser.close()
+    except ValueError:
+        return None
+    if (parser.landmarks != 1 or not parser.finished or parser.has_base or parser.section
+            or set(parser.sections) != parser.section_ids):
+        return None
+    job = parser.sections['st-jobDescription']
+    additional = parser.sections['st-additionalInformation']
+    app = [block['quote'] for block in parser.blocks if block['kind'] == 'posting-apply']
+    if ([block['quote'] for block in parser.blocks if block['kind'] == 'h1'] != [OPENLAB_TITLE]
+            or [block['quote'] for block in parser.blocks if block['kind'] in parser.headings
+                and block['quote'].casefold() in {'qualifications', 'eligibility', 'eligibility criteria'}]
+            != ['Qualifications']
+            or parser.sections['st-qualifications'] != OPENLAB_QUALIFICATIONS
+            or job != OPENLAB_JOB or additional != OPENLAB_ADDITIONAL
+            or app != ["I'm interested"]):
+        return None
+
+    def quote(text):
+        return evidence(OPENLAB_URL, text, stamp)
+
+    rules = [
+        ('Bachelor’s or Master’s degree', 'degree_level', 'in', ['bachelor', 'master'], OPENLAB_DEGREE),
+        ('Degree in IT, computer science or a related field', 'cern_openlab_2027_related_degree',
+         'is', True, OPENLAB_FIELD),
+        ('Strong computing profile', 'strong_computing_profile', 'is', True, OPENLAB_DEGREE),
+        ('Three academic years of full-time study by summer', 'cern_openlab_2027_full_time_academic_years',
+         'min', 3, OPENLAB_DEGREE),
+        ('Full-time enrollment throughout the CERN placement', 'cern_openlab_2027_full_time_throughout',
+         'is', True, OPENLAB_ENROLLMENT),
+        ('Good knowledge of English', 'good_english', 'is', True, OPENLAB_ENGLISH),
+        ('No CERN work over three months under another status', 'cern_worked_over_three_months',
+         'is', False, OPENLAB_PRIOR),
+        ('No prior CERN Summer Student Programme participation', 'cern_previous_summer_student',
+         'is', False, OPENLAB_PRIOR),
+        ('All nationalities welcome', None, 'unrestricted', None, OPENLAB_NATIONALITIES),
+    ]
+    return {
+        'id': OPENLAB_ID, 'title': OPENLAB_TITLE, 'organisation': 'CERN',
+        'official_domain': exact_https(OPENLAB_URL), 'official_url': OPENLAB_URL, 'application_url': OPENLAB_URL,
+        'intake': OPENLAB_INTAKE, 'paid': True, 'research': True,
+        'application_window': 'closed' if stamp >= datetime.fromisoformat(OPENLAB_CUTOFF) else 'open',
+        'deadline': '2027-01-21', 'deadline_timezone': 'Europe/Zurich', 'deadline_at': OPENLAB_CUTOFF,
+        'lead_urls': [OPENLAB_URL], 'reviewed_at': stamp.isoformat(),
+        'paid_evidence': quote(OPENLAB_PAID), 'research_evidence': quote(OPENLAB_RESEARCH),
+        'intake_evidence': quote(OPENLAB_TITLE), 'deadline_evidence': quote(OPENLAB_DEADLINE),
+        'window_evidence': quote(app[0]), 'application_evidence': quote(app[0]),
+        'eligibility_heading': quote('Qualifications'),
+        'eligibility_evidence': [quote(text) for _, text in parser.sections['st-qualifications'][2:7]],
+        'requirements': [{'label': label, 'field': field, 'check': check,
+                          'values' if check == 'in' else 'value': limit, 'evidence': quote(source)}
+                         for label, field, check, limit, source in rules],
+    }
 
 
 def html_draft(lead, url, text, stamp, argv):
@@ -362,10 +526,6 @@ def run(directory, fetch, search, clock):
             exact_https(url)
         if approval['official'] in fallback or len(set(fallback)) != len(fallback):
             raise ValueError('duplicate URLs in lead approval')
-    argv = json.loads(os.environ.get(EXTRACTOR_ENV, 'null'))
-    if (not isinstance(argv, list) or not argv or not all(isinstance(arg, str) and arg for arg in argv)
-            or not os.path.isabs(argv[0])):
-        raise ValueError(f'set {EXTRACTOR_ENV} to a JSON argv array with an absolute executable')
     discovery = load_discovery(directory)
     if discovery is None:
         raise ValueError('save discovery.json first')
@@ -375,10 +535,22 @@ def run(directory, fetch, search, clock):
             raise ValueError('duplicate discovery lead ID')
         leads[lead['id']] = lead
     records, texts, drafts = [], [], []
+    argv = None
     for lead_id, approval in approvals.items():
         if lead_id not in leads:
             continue
         url = approval['official']
+        if lead_id == OPENLAB_ID or url == OPENLAB_URL:
+            if lead_id == OPENLAB_ID and approval == {'official': OPENLAB_URL}:
+                text = fetch(url)
+                if record := openlab_candidate(leads[lead_id], text, clock()):
+                    records.append(record)
+            continue
+        if argv is None:
+            argv = json.loads(os.environ.get(EXTRACTOR_ENV, 'null'))
+            if (not isinstance(argv, list) or not argv or not all(isinstance(arg, str) and arg for arg in argv)
+                    or not os.path.isabs(argv[0])):
+                raise ValueError(f'set {EXTRACTOR_ENV} to a JSON argv array with an absolute executable')
         text = fetch(url)
         stamp = clock()
         if isinstance(text, str) and text.lstrip('\ufeff \r\n\t').startswith('<'):
