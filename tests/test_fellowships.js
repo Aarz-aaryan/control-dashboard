@@ -9,7 +9,21 @@ const vm = require('vm');
 const fs = require('fs');
 const path = require('path');
 
-const {applicationView, provenanceText, shortlistView} = require('../js/fellowships.js');
+const {applicationView, provenanceText, shortlistView, trackerView} = require('../js/fellowships.js');
+
+const trackerRows = [
+    {Program: 'CERN', Intake: 'Summer 2027', Eligibility: 'Needs eligibility review', 'Application status': 'Not applied', Deadline: '2027-01-21'},
+    {Program: 'Robotics', Intake: 'Summer 2027', Eligibility: 'Eligible', 'Application status': 'Not applied', Deadline: '2027-03-01', Fit: '9'},
+    {Program: 'AI lab', Intake: 'Fall 2027', Eligibility: 'Eligible', 'Application status': 'Applied', 'Mail status': 'Interview', 'Mail needs review': '1', Fit: '6'},
+    {Program: 'Computing', Intake: 'Summer 2026', Eligibility: 'Closed', 'Application status': 'Not applied'},
+];
+const trackerNames = (...args) => trackerView(trackerRows, ...args).map(row => row.Program);
+assert.deepStrictEqual(trackerNames('review'), ['CERN', 'AI lab']);
+assert.deepStrictEqual(trackerNames('ready'), ['Robotics']);
+assert.deepStrictEqual(trackerNames('replied'), ['AI lab']);
+assert.deepStrictEqual(trackerNames('closed'), ['Computing']);
+assert.deepStrictEqual(trackerNames('all', 'summer 2027', 'fit'), ['Robotics', 'CERN']);
+assert.deepStrictEqual(trackerNames('all', '', 'program'), ['AI lab', 'CERN', 'Computing', 'Robotics']);
 
 const NOW = Date.UTC(2026, 11, 26, 9, 0, 0);
 const DAY = 24 * 60 * 60 * 1000;
