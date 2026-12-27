@@ -119,6 +119,7 @@ if (typeof document !== 'undefined') {
         const panel = document.getElementById('panel-fellowships');
         const listOpen = document.getElementById('fellowships-open');
         const listLater = document.getElementById('fellowships-later');
+        const listClosed = document.getElementById('fellowships-closed');
         if (!panel || !listOpen || !listLater) return;
 
         let data = null;
@@ -377,7 +378,8 @@ if (typeof document !== 'undefined') {
                 source.rel = 'noopener noreferrer';
                 article.appendChild(source);
             }
-            const ready = item.ready_to_apply === true && !item.date_conflict;
+            const ready = item.application_window !== 'closed'
+                && item.ready_to_apply === true && !item.date_conflict;
             const apply = node('a', 'fellowship-apply', ready ? 'Open application' : 'View program');
             apply.href = (ready ? item.application_url : item.official_url) || '#';
             apply.rel = 'noopener noreferrer';
@@ -392,7 +394,10 @@ if (typeof document !== 'undefined') {
             const summary = document.getElementById('fellowships-summary');
             listOpen.replaceChildren();
             listLater.replaceChildren();
-            renderReview([...view.open, ...view.later]);
+            const closed = failed || data?.status !== 'ok' ? []
+                : (verifiedItems(data.closed) || []).filter(item => item.application_window === 'closed');
+            listClosed?.replaceChildren(...closed.map(card));
+            renderReview([...view.open, ...view.later, ...closed]);
             const setAlert = (message, level) => {
                 globalThis.window?.DashboardAlerts?.set?.('fellowships', 'source', message, level);
             };
@@ -416,7 +421,7 @@ if (typeof document !== 'undefined') {
                 const counts = meter(view.counts);
                 summary.textContent = 'Eligibility checked against official pages and reviewed evidence. '
                     + (counts
-                        ? 'Counted: ' + counts + '. Closed, unresolved and ineligible rounds stay off this list.'
+                        ? 'Counted: ' + counts + '. Only tracked closed intakes are shown. Unresolved and ineligible rounds stay off this list.'
                         : 'Every listed requirement carries quoted official evidence.');
             }
             setAlert(writeError || view.warning || null, writeError ? 'error' : 'warning');

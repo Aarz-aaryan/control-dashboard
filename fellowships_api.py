@@ -71,7 +71,7 @@ def _serve_history(handler, body):
     identifier = body.get("id")
     if set(body) != {"id"} or not isinstance(identifier, str) or not identifier.strip():
         return _fail(handler, 400, "History lookup requires one opportunity id and no search terms.")
-    item = next((item for item in _items(fellowships.load_shortlist())
+    item = next((item for item in _items(fellowships_status.attach_status(fellowships.load_shortlist()))
                  if item["id"] == identifier), None)
     if item is None:
         return _fail(handler, 400, "Unknown opportunity.")
@@ -102,7 +102,7 @@ def _history_session():
 
 
 def _items(payload):
-    return payload["open"] + payload["later"]
+    return payload["open"] + payload["later"] + payload["closed"]
 
 
 def _serve_review(handler, body):

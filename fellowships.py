@@ -78,6 +78,7 @@ def build_shortlist(source, profile, now=None, reviewed=()):
         "counts": {name: len(buckets[name]) for name in BUCKETS},
         "open": buckets[OPEN],
         "later": buckets[LATER],
+        "closed": buckets[CLOSED],
         "hidden": [
             {"id": entry.get("id"), "bucket": name, "reason": entry.get("reason")}
             for name in HIDDEN_BUCKETS
@@ -133,6 +134,7 @@ def _failed(status, message):
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "open": [],
         "later": [],
+        "closed": [],
         "hidden": [],
         "counts": {name: 0 for name in BUCKETS},
         "message": message,
@@ -216,13 +218,13 @@ def _classify(record, profile, experience, now, is_review):
     except (ValueError, TypeError, ZoneInfoNotFoundError):
         return UNRESOLVED, {"id": record["id"], "reason": "Invalid deadline timezone."}
     window = record.get("application_window") or "unknown"
-    if window == "closed" or (deadline is not None and deadline < now.astimezone(tz).date()):
-        return CLOSED, {"id": record["id"], "reason": "Application window is closed."}
+    if deadline is not None and deadline < now.astimezone(tz).date():
+        window = "closed"
     intake = record.get("intake")
     date_conflict = record.get("date_conflict")
     signals = _string_items(record.get("experience_signals"))
     score, explanation = _score(signals, experience)
-    bucket = OPEN if _is_priority(intake, now.date()) else LATER
+    bucket = CLOSED if window == "closed" else (OPEN if _is_priority(intake, now.date()) else LATER)
     subject = record.get("mail_history_subject")
     return bucket, {
         "mail_history_subject": subject.strip() if isinstance(subject, str) else "",
@@ -242,6 +244,7 @@ def _classify(record, profile, experience, now, is_review):
         "lead_urls": record["lead_urls"] if is_review else [],
         "reviewed_at": record["reviewed_at"] if is_review else None,
         "bucket": bucket,
+        **({"reason": "Application window is closed."} if bucket == CLOSED else {}),
         "score": score,
         "score_explanation": explanation,
         "eligibility": eligibility,

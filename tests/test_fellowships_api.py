@@ -15,6 +15,7 @@ from unittest import mock
 import fellowships
 import fellowships_api
 import fellowships_discovery
+import fellowships_status
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPLAY = os.path.join(HERE, "fixtures", "fellowships", "discovery")
@@ -167,6 +168,22 @@ class FellowshipsRouteTests(unittest.TestCase):
         self.assertFalse(card["ready_to_apply"])
         with open(source_path, encoding="utf-8") as handle:
             self.assertEqual(handle.read(), original)
+
+    def test_shortlist_keeps_tracked_closed_intakes_without_an_apply_action(self):
+        directory = self.data_dir()
+        for name in (fellowships.SOURCE_FILE, fellowships.PROFILE_FILE):
+            shutil.copyfile(os.path.join(HERE, "fixtures", "fellowships", name),
+                            os.path.join(directory, name))
+        fellowships_status.set_status("closed-round-2026", fellowships_status.APPLIED,
+                                      data_dir=directory, now=NOW)
+        handler = FakeHandler()
+        with mock.patch.dict(os.environ, {fellowships.DATA_DIR_ENV: directory}):
+            fellowships_api.serve(handler, fellowships_api.SHORTLIST_PATH)
+        closed, = json.loads(handler.body)["closed"]
+        self.assertEqual(closed["id"], "closed-round-2026")
+        self.assertEqual(closed["application"]["status"], "applied")
+        self.assertFalse(closed["ready_to_apply"])
+        self.assertEqual(closed["application_window"], "closed")
 
     def test_the_shortlist_route_still_answers(self):
         data_dir = self.data_dir()

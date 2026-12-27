@@ -109,7 +109,12 @@ def attach_status(payload, data_dir=None):
     except (OSError, ValueError) as error:
         entries = {}
         problem = "Application status file is invalid: " + str(error)
-    for bucket in ("open", "later"):
+    payload["closed"] = [item for item in payload.get("closed", []) if item["id"] in entries]
+    if "hidden" in payload:
+        tracked_closed = {item["id"] for item in payload["closed"]}
+        payload["hidden"] = [item for item in payload["hidden"]
+                             if item["bucket"] != "closed" or item["id"] not in tracked_closed]
+    for bucket in ("open", "later", "closed"):
         for item in payload.get(bucket) or []:
             recorded = entries.get(item.get("id"))
             item["application"] = dict(recorded) if recorded else dict(UNRECORDED)

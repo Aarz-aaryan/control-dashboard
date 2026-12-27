@@ -183,8 +183,8 @@ function fakeElement() {
         children: [],
         attributes: {},
         listeners: {},
-        replaceChildren() {
-            this.children = [];
+        replaceChildren(...children) {
+            this.children = children;
         },
         appendChild(child) {
             this.children.push(child);
@@ -208,6 +208,7 @@ const PANEL_IDS = [
     'fellowships-summary',
     'fellowships-open',
     'fellowships-later',
+    'fellowships-closed',
     'fellowships-review'
 ];
 
@@ -238,6 +239,19 @@ function runPanel(fetchImpl) {
     const code = fs.readFileSync(path.join(__dirname, '..', 'js', 'fellowships.js'), 'utf8');
     vm.runInNewContext(code, context);
     return {elements, alerts};
+}
+
+async function testTrackedClosedIntakesKeepStatusWithoutAnApplyAction() {
+    const served = clone(okPayload);
+    served.closed = [{...served.open.shift(), bucket: 'closed', application_window: 'closed',
+        ready_to_apply: true, application: {status: 'applied', source: 'manual'}}];
+    const {elements} = runPanel(async () => ({ok: true, json: async () => served}));
+    await settle();
+    const text = textOf(elements['fellowships-closed']);
+    assert.match(text, /Application window: closed/);
+    assert.match(text, /Applied/);
+    assert.match(text, /View program/);
+    assert.doesNotMatch(text, /Open application/);
 }
 
 function settle() {
@@ -684,6 +698,7 @@ testApplicationViewReportsAReplyOutcome();
 
 Promise.resolve()
     .then(testPanelRendersConfirmedEntries)
+    .then(testTrackedClosedIntakesKeepStatusWithoutAnApplyAction)
     .then(testFreshReviewedIntakeShowsConflictWithoutAnApplyAction)
     .then(testPanelReportsAnUnavailableSource)
     .then(testPanelLinksToTheMatchedReceipt)

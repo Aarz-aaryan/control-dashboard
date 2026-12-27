@@ -237,12 +237,10 @@ def _handle(message, items, moment, data_dir, classifier=None, scope=None):
 
 
 def _visible_items(now, data_dir):
-    """Return the open and later entries used for sender matching."""
-    payload = fellowships.load_shortlist(now=now, data_dir=data_dir)
-    items = []
-    for bucket in ("open", "later"):
-        items.extend(payload.get(bucket) or [])
-    return items
+    """Return current and tracked closed entries used for sender matching."""
+    payload = fellowships_status.attach_status(
+        fellowships.load_shortlist(now=now, data_dir=data_dir), data_dir)
+    return payload["open"] + payload["later"] + payload["closed"]
 
 
 def _candidates(items, sender_domain):
