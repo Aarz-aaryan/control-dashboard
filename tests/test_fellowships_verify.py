@@ -1,5 +1,5 @@
 from http.client import HTTPResponse, HTTPSConnection
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from html import escape
 import io
 import json
@@ -250,7 +250,7 @@ class WeeklyVerification(unittest.TestCase):
             ('Aggregator', ['https://opportunitydesk.org/programs/lab/2027']),
         ])
         self.put('replay.json', {'pages': {}})
-        with patch.dict(os.environ, {'FELLOWSHIPS_EXTRACTOR_ARGV': '["/must-not-run"]'}):
+        with patch.dict(os.environ, {'FELLOWSHIPS_EXTRACTOR_ARGV': json.dumps([sys.executable])}):
             result = self.run_composed_weekly(listings)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {'verified': 0, 'held': 12})  # Includes the retained setup lead.
@@ -277,7 +277,7 @@ class WeeklyVerification(unittest.TestCase):
         ])
         # Missing replay URLs cause the command to fail if it fetches outside the frontier.
         self.put('replay.json', {'pages': {explicit_url: None, **{f'{base}/{i}': None for i in range(7)}}})
-        with patch.dict(os.environ, {'FELLOWSHIPS_EXTRACTOR_ARGV': '["/must-not-run"]'}):
+        with patch.dict(os.environ, {'FELLOWSHIPS_EXTRACTOR_ARGV': json.dumps([sys.executable])}):
             result = self.run_composed_weekly(listings)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {'verified': 0, 'held': 11})
@@ -784,27 +784,52 @@ class WeeklyVerification(unittest.TestCase):
                 self.assertEqual(json.loads((self.directory / 'generated-evidence.json').read_bytes())['drafts'], [])
                 self.assertEqual(self.shortlist()['open'], [])
 
-    def test_verifier_stops_oversized_extractor_output_before_the_extractor_exits(self):
-        self.setup_organizer_html()
-        self.assertEqual(self.run_weekly(mode='html-proposal').returncode, 0)
+    def test_extractor_failures_hold_only_the_lead_without_refreshing_old_evidence(self):
+        other_id = 'other--summer-2027'
+        other_url = 'https://organizer.example/other'
+        discovery = json.loads((self.directory / 'discovery.json').read_bytes())
+        discovery['leads'].append({**discovery['leads'][0], 'id': other_id, 'program': 'Other Lab'})
+        self.put('discovery.json', discovery)
+        self.put('verification-approvals.json', {
+            'lab--summer-2027': {'official': self.url}, other_id: {'official': other_url},
+        })
+        pages = {self.url: self.page, other_url: self.page.replace('Example Lab', 'Other Lab')}
+        self.assertEqual(self.run_weekly(pages=pages).returncode, 0)
         path = self.directory / 'generated-evidence.json'
-        before = path.read_bytes(), path.stat().st_mtime_ns
-        result = self.run_weekly(mode='overflow', timeout=3)
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
+        previous = json.loads(path.read_bytes())['opportunities'][0]
+        for mode in ('invalid-json', 'overflow', 'timeout'):
+            with self.subTest(mode=mode):
+                argv = json.dumps([sys.executable, str(self.stub.resolve()), mode])
+                self.put('replay.json', {'pages': pages})
+                result = subprocess.run([sys.executable, '-c',
+                    'import fellowships_verify as v; v.EXTRACTOR_TIMEOUT = 0.5; raise SystemExit(v.main())',
+                    '--data-dir', str(self.directory), '--replay', str(self.directory / 'replay.json'),
+                    '--now', '2027-01-08T00:00:00Z'], env={**os.environ, 'FELLOWSHIPS_EXTRACTOR_ARGV': argv},
+                    text=True, capture_output=True, timeout=4)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                output = json.loads(path.read_bytes())
+                self.assertEqual(output['last_verified'], [previous])
+                self.assertEqual([record['id'] for record in output['opportunities']], [other_id])
+                self.assertEqual([item['id'] for item in self.shortlist('2027-01-08')['open']], [other_id])
+                self.assertEqual(output['outcomes'][0]['status'], 'held')
 
     def test_omitted_quote_does_not_promote_or_refresh_previous_evidence(self):
         path = self.directory / 'generated-evidence.json'
-        result = self.run_weekly(mode='omit')
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertFalse(path.exists())
-        self.assertEqual(self.shortlist()['open'], [])
         self.assertEqual(self.run_weekly().returncode, 0)
-        before = path.read_bytes(), path.stat().st_mtime_ns
-        self.assertEqual(self.run_weekly(mode='omit').returncode, 2)
-        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
+        prior, = json.loads(path.read_bytes())['opportunities']
+        self.assertEqual(self.run_weekly(mode='omit').returncode, 0)
+        output = json.loads(path.read_bytes())
+        self.assertEqual(output['last_verified'], [prior])
+        self.assertEqual(output['opportunities'], [])
+        self.assertEqual(self.shortlist()['open'], [])
+        before = path.read_bytes()
         self.assertEqual(self.run_weekly(pages={}).returncode, 2)
-        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
+        self.assertEqual(path.read_bytes(), before)
+        for config in ('{', '["relative"]', '["/fellowships-extractor-missing"]'):
+            with self.subTest(config=config), patch.dict(os.environ, {'FELLOWSHIPS_EXTRACTOR_ARGV': config}):
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    self.assertEqual(verify_main(['--data-dir', str(self.directory)]), 2)
+                self.assertEqual(path.read_bytes(), before)
 
     def test_conflicting_unknown_or_unapproved_evidence_is_held(self):
         for page in (self.page + 'Citizenship: FR\n', self.page + 'Enrollment: current students only\n',

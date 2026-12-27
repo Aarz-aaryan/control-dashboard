@@ -3,10 +3,14 @@ import json
 import sys
 
 request = json.load(sys.stdin)
-if sys.argv[1] == 'overflow':
+if sys.argv[1] in {'overflow', 'invalid-json', 'timeout'} and 'Example Lab' in str(request):
     import time
-    sys.stdout.write('x' * 260_000)
-    sys.stdout.flush()
+    if sys.argv[1] == 'invalid-json':
+        sys.stdout.write('{')
+        sys.exit(0)
+    if sys.argv[1] == 'overflow':
+        sys.stdout.write('x' * 260_000)
+        sys.stdout.flush()
     time.sleep(15)
 if request['version'] == 2:
     assert set(request) == {'version', 'blocks'}

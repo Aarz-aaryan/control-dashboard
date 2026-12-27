@@ -645,12 +645,12 @@ def html_draft(lead, approval, text, stamp, argv, fetch, search, clock):
             or set(result) not in ({'version', 'evidence'}, {'version', 'evidence', 'rules'})
             or type(result['version']) is not int or result['version'] != 2
             or not isinstance(result['evidence'], dict)):
-        raise ValueError('invalid HTML extractor response')
+        raise EvidenceUnavailable('Invalid extractor response.')
     claims = result['evidence']
     if 'research' in claims:
         fields.add('research')
     if set(claims) != fields | {'eligibility'}:
-        raise ValueError('invalid HTML evidence fields')
+        raise EvidenceUnavailable('Invalid extractor evidence fields.')
     rules = claims['eligibility']
     if (not isinstance(rules, list) or not 1 <= len(rules) <= len(blocks)
             or any(type(i) is not int or not 0 <= i < len(blocks) for i in rules + [claims[k] for k in fields])):
@@ -784,7 +784,7 @@ def evidence(url, quote, stamp):
 def extractor_reply(request, argv):
     payload = memoryview(json.dumps(request, ensure_ascii=False).encode('utf-8'))
     if len(payload) > REQUEST_LIMIT:
-        raise ValueError('extractor request exceeds limit')
+        raise EvidenceUnavailable('Extractor request exceeds the size limit.')
     deadline = time.monotonic() + EXTRACTOR_TIMEOUT
     output = bytearray()
     with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -809,20 +809,27 @@ def extractor_reply(request, argv):
                             if chunk:
                                 output.extend(chunk)
                                 if len(output) > RESPONSE_LIMIT:
-                                    raise ValueError('extractor response exceeds limit')
+                                    raise EvidenceUnavailable('Extractor response exceeds the size limit.')
                                 continue
                         ready.unregister(pipe)
                         pipe.close()
             code = process.wait(timeout=max(0, deadline - time.monotonic()))
             if code:
                 raise subprocess.CalledProcessError(code, argv)
-        except BaseException:
+        except BaseException as exc:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise EvidenceUnavailable('Extractor timed out.') from exc
+            if isinstance(exc, (subprocess.CalledProcessError, OSError)):
+                raise EvidenceUnavailable('Extractor failed during processing.') from exc
             raise
-    return json.loads(output, object_pairs_hook=unique_keys)
+    try:
+        return json.loads(output, object_pairs_hook=unique_keys)
+    except (ValueError, RecursionError) as exc:
+        raise EvidenceUnavailable('Invalid extractor JSON.') from exc
 
 
 def extract(texts, argv):
@@ -830,7 +837,7 @@ def extract(texts, argv):
     if (not isinstance(result, dict) or set(result) != {'version', 'quotes'}
             or type(result['version']) is not int or result['version'] != 1
             or result['quotes'] != [page_lines(text) for text in texts]):
-        raise ValueError('extractor did not return every exact page line in order')
+        raise EvidenceUnavailable('Extractor did not return every exact page line in order.')
 
 
 def unique_keys(pairs):
@@ -912,7 +919,20 @@ def matching_postings(lead, scopes):
     return matches
 
 
+def extractor_argv():
+    config = os.environ.get(EXTRACTOR_ENV)
+    if config is None:
+        return None
+    argv = json.loads(config)
+    if (not isinstance(argv, list) or not argv
+            or not all(isinstance(arg, str) and arg and '\0' not in arg for arg in argv)
+            or not os.path.isabs(argv[0]) or not os.path.isfile(argv[0]) or not os.access(argv[0], os.X_OK)):
+        raise ValueError(f'set {EXTRACTOR_ENV} to a JSON argv array with an absolute executable')
+    return argv
+
+
 def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts_only=False):
+    argv = extractor_argv()
     approvals = read_optional_json(directory / APPROVALS, {})
     if not isinstance(approvals, dict) or len(approvals) > LEAD_LIMIT:
         raise ValueError('expected at most eight lead approvals')
@@ -935,7 +955,7 @@ def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts
         if lead['id'] in leads:
             raise ValueError('duplicate discovery lead ID')
         leads[lead['id']] = lead
-    records, texts, drafts = [], [], []
+    records, drafts = [], []
     unavailable = set()
     outcomes = {lead_id: ('held', 'Unapproved: add an exact official URL after review.') for lead_id in leads}
     scopes = organizer_scopes(directory)
@@ -956,8 +976,6 @@ def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts
                 organizer_ids.add(lead_id)
     confirmed = ('confirmed', 'Official source evidence confirmed; applicant eligibility is checked separately.')
     unsupported = ('held', 'Official evidence changed or unsupported; review the approved page.')
-    extractor_config = os.environ.get(EXTRACTOR_ENV)
-    argv = None
     for lead_id, approval in approvals.items():
         if lead_id not in leads:
             continue
@@ -966,15 +984,9 @@ def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts
         if openlab and not (lead_id == OPENLAB_ID and approval == {'official': OPENLAB_URL}):
             outcomes[lead_id] = ('held', 'CERN Openlab approval must match the exact lead ID and URL with no fallback.')
             continue
-        if not openlab:
-            if extractor_config is None:
-                outcomes[lead_id] = ('held', f'No extractor configured; set {EXTRACTOR_ENV} to check this lead.')
-                continue
-            if argv is None:
-                argv = json.loads(extractor_config)
-                if (not isinstance(argv, list) or not argv or not all(isinstance(arg, str) and arg for arg in argv)
-                        or not os.path.isabs(argv[0])):
-                    raise ValueError(f'set {EXTRACTOR_ENV} to a JSON argv array with an absolute executable')
+        if not openlab and argv is None:
+            outcomes[lead_id] = ('held', f'No extractor configured; set {EXTRACTOR_ENV} to check this lead.')
+            continue
         try:
             text = checked_fetch(fetch, url)
             stamp = clock()
@@ -1000,16 +1012,12 @@ def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts
                 outcomes[lead_id] = ('held', 'This verification mode does not promote legacy plain text.')
             elif checked := candidate(leads[lead_id], approval, page_lines(text), stamp, fetch, search, clock):
                 record, fallback_text = checked
+                extract([text] if fallback_text is None else [text, fallback_text], argv)
                 records.append(record)
                 outcomes[lead_id] = confirmed
-                texts.append(text)
-                if fallback_text is not None:
-                    texts.append(fallback_text)
         except EvidenceUnavailable as exc:
             unavailable.add(lead_id)
             outcomes[lead_id] = ('held', f'{exc} Needs review.')
-    if texts:
-        extract(texts, argv)
     path = directory / GENERATED_FILE
     write_private_json(path, {
         'opportunities': records, 'drafts': drafts,
