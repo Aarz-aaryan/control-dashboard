@@ -70,6 +70,9 @@ class Handler(SimpleHTTPRequestHandler):
         from crypto_api import SOURCES, serve
         if self.path in SOURCES:
             return serve(self, self.path)
+        from fellowships_api import SOURCES as FELLOWSHIP_SOURCES, serve as serve_fellowships
+        if self.path in FELLOWSHIP_SOURCES:
+            return serve_fellowships(self, self.path)
         if self.path == "/":
             self.send_response(302)
             self.send_header("Location", "/agent-dashboard/")

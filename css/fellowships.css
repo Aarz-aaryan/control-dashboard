@@ -1,0 +1,125 @@
+/* Fellowships tab: verified shortlist. State is carried by data-level. */
+#panel-fellowships .fellowship-lede {
+    max-width: 70ch;
+    margin: 0 0 14px;
+    font-size: .9rem;
+    line-height: 1.6;
+    color: var(--text-muted);
+}
+
+#fellowships-status {
+    margin: 0 0 8px;
+    padding: 12px 16px;
+    border: 1px solid var(--gold);
+    border-left: 4px solid var(--gold);
+    border-radius: 10px;
+    background: var(--gold-muted);
+    color: var(--text-main);
+    font-size: .9rem;
+    overflow-wrap: anywhere;
+}
+
+#fellowships-status[data-level="healthy"] {
+    border-color: var(--sage);
+    background: rgba(106, 158, 143, .1);
+}
+
+#fellowships-status[data-level="error"] {
+    border-color: var(--terracotta);
+    background: rgba(196, 106, 82, .15);
+}
+
+#fellowships-summary {
+    margin: 0 0 18px;
+    font-size: .8rem;
+    color: var(--text-muted);
+}
+
+#panel-fellowships .fellowship-heading {
+    margin: 0 0 10px;
+    font-size: .8rem;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    color: var(--gold);
+}
+
+#panel-fellowships .fellowship-list {
+    display: grid;
+    gap: 14px;
+    margin: 0 0 24px;
+}
+
+#panel-fellowships .fellowship-card {
+    padding: 14px 16px;
+    border: 1px solid rgba(196, 154, 108, .35);
+    border-radius: 10px;
+    background: rgba(0, 0, 0, .3);
+}
+
+#panel-fellowships .fellowship-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+#panel-fellowships .fellowship-title {
+    margin: 0;
+    font-size: 1rem;
+    color: var(--text-main);
+}
+
+#panel-fellowships .fellowship-score {
+    flex: none;
+    font-family: 'Share Tech Mono', monospace;
+    font-size: .85rem;
+    color: var(--gold);
+}
+
+#panel-fellowships .fellowship-meta,
+#panel-fellowships .fellowship-score-note {
+    margin: 6px 0 0;
+    font-size: .75rem;
+    color: var(--text-muted);
+}
+
+#panel-fellowships .fellowship-eligibility {
+    margin: 10px 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+#panel-fellowships .fellowship-requirement {
+    margin: 0 0 10px;
+    font-size: .8rem;
+}
+
+#panel-fellowships .fellowship-req {
+    display: block;
+    color: var(--text-main);
+}
+
+#panel-fellowships .fellowship-quote {
+    display: block;
+    margin: 4px 0;
+    padding-left: 10px;
+    border-left: 2px solid var(--gold);
+    font-style: italic;
+    color: var(--text-main);
+}
+
+#panel-fellowships .fellowship-evidence {
+    font-size: .75rem;
+    color: var(--sky);
+}
+
+#panel-fellowships .fellowship-apply {
+    display: inline-block;
+    margin-top: 4px;
+    padding: 6px 12px;
+    border: 1px solid var(--gold);
+    border-radius: 6px;
+    font-size: .75rem;
+    color: var(--gold);
+    text-decoration: none;
+}

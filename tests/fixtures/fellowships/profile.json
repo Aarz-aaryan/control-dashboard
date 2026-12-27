@@ -1,0 +1,11 @@
+{
+  "_note": "Synthetic applicant facts for the fixture. Real values stay in the private operator data dir.",
+  "citizenship": "UK",
+  "graduation_year": 2027,
+  "available_from": "2027-06-01",
+  "experience": [
+    "python",
+    "statistics",
+    "fieldwork"
+  ]
+}

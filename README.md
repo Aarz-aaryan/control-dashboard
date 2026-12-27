@@ -20,6 +20,7 @@ server binds the Tailscale IP, not `0.0.0.0`).
 | **Stats** | `health.json`, `agents.json`, `missions.json` | Local + r-server system health, cron job health panel, activity totals (turns + runs + sessions, not unique users or conversations). |
 | **Missions** | `repos.json` + `missions_state.json` | GitHub repo grid; toggle / promote / demote / priority / create / remove. |
 | **r-server** | `r_server_info.json`, `backup_health.json` | Homepage, structured uptime/RAM/all-drive capacity, Docker status, and backup health at the bottom. |
+| **Fellowships** | `/api/fellowships/shortlist` | Paid research placements with quoted official eligibility evidence, intake, deadline and application link. Summer 2027 first, later intakes still visible. |
 
 ---
 
@@ -247,6 +248,34 @@ A complete database/application restore is still explicitly marked untested.
 Tests: `python3 -m unittest tests.test_backup_health -v` and
 `node tests/test_backup_health.js`.
 
+## Fellowships shortlist
+
+The Fellowships tab reads one operator-captured official source and shows only the
+opportunities whose requirements carry quoted HTTPS evidence on the opportunity's
+own official domain. Eligibility comes from that evidence. The 1-10 score explains
+experience fit only, so an eligible low score stays visible while unresolved,
+ineligible and closed rounds are counted but never listed. Summer 2027 is the
+priority bucket; later and rolling intakes stay visible in a second bucket.
+
+The private data directory holds two files and is never committed:
+
+| File | Contents |
+|------|----------|
+| `source.json` | Operator capture of official pages: paid/research flags, intake, deadline, application link, quoted requirements. |
+| `profile.json` | Applicant citizenship, graduation year, availability and experience signals. |
+
+Set `FELLOWSHIPS_DATA_DIR` in the private systemd EnvironmentFile. The default is
+`~/fellowships`. A missing directory reports unconfigured and unreadable JSON
+reports invalid; both fail closed instead of showing an empty healthy list. The
+route is `/api/fellowships/shortlist`, cached for 60 seconds.
+
+Tests: `python3 -m unittest tests.test_fellowships -v` and
+`node tests/test_fellowships.js`.
+
+Ticket #7 delivers this one source end to end. The weekly discovery pass, further
+sources and any web search are still to build (ticket #8). The fixture profile and
+source are synthetic and use only RFC 2606 documentation hosts.
+
 ## Dashboard health safeguards
 
 Sidebar indicators aggregate independent checks per tab: red for reported failures,
@@ -254,7 +283,8 @@ amber for warnings/unverified data, hidden when healthy. Hover for the reasons.
 Stats covers services, host resources and job results; Crypto covers mining,
 USDT valuation, climate and GPU telemetry; r-server covers metrics/storage,
 Docker, Homepage reachability and backup protection. Missions covers repo/state
-fetch failures and the 26-hour sync limit. Motorcycle only warns if its index
+fetch failures and the 26-hour sync limit. Fellowships covers a missing, invalid
+or stale source capture. Motorcycle only warns if its index
 fails to load. One recovering source never clears another source's active issue.
 
 - Missing, invalid, future-dated or expired collector timestamps cannot show

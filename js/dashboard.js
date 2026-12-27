@@ -2430,7 +2430,7 @@ window.addEventListener('load', () => {
 
     // #hash routing: "#stats" opens a tab; "#missions/<repo>" opens a mission modal
     // once the missions grid has rendered (renderMissions consumes _pendingMissionModal).
-    const TABS = ['agents', 'stats', 'missions', 'r-server', 'motorcycle', 'crypto'];
+    const TABS = ['agents', 'stats', 'missions', 'r-server', 'motorcycle', 'crypto', 'fellowships'];
     const applyHash = () => {
         const [tab, sub] = location.hash.slice(1).split('/');
         if (TABS.includes(tab)) switchTab(tab);

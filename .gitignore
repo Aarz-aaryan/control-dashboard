@@ -14,6 +14,9 @@ missions_answers.json
 *.tmp.*
 update_data.log
 
+# Fellowships operator data (real captures stay in the private data dir)
+/fellowships/
+
 # Local secrets
 .dashboard_token
 .env
