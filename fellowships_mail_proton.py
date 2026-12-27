@@ -4,8 +4,8 @@ ProtonLite is the installed API client. This module wraps one Proton label in a
 narrow read-only view: it lists summaries and reads bodies, and nothing else.
 The intake in :mod:`fellowships_mail` stays the only code that decides a status.
 
-The scan is new-only. The first run records the newest arrival as an anchor and
-reads nothing, so an old receipt cannot mark an application twice. An empty label
+The scan is new-only. The first run records the latest arrival second and the
+IDs it sees in that second, without reading bodies. An empty label
 has no arrival to anchor, so that run records the poll's whole UTC second as a
 start watermark: an arrival in or after that second is read on the next run. A
 scan that cannot see the whole span it was asked for raises :class:`ScanError`,
@@ -91,8 +91,9 @@ class ProtonInbox:
     """One Proton label, seen through the two read calls the intake needs."""
 
     def __init__(self, client, *, label=DEFAULT_LABEL,
-                 page_limit=PAGE_LIMIT, page_cap=PAGE_CAP):
+                 page_limit=PAGE_LIMIT, page_cap=PAGE_CAP, skipped_ids=()):
         self.client = client
+        self.skipped_ids = frozenset(skipped_ids)
         self.label = label
         self.page_limit = min(max(int(page_limit), 1), PAGE_LIMIT)
         self.page_cap = min(max(int(page_cap), 1), PAGE_CAP)
@@ -116,7 +117,7 @@ class ProtonInbox:
         if since is None:
             raise ScanError("no checkpoint cursor yet; seed the checkpoint first")
         found = self._scan(boundary(since))
-        rows = [self._message(summary) for summary in found]
+        rows = [self._message(summary) for summary in found if summary.id not in self.skipped_ids]
         return sorted(rows, key=lambda row: (row["received_at"], row["id"]))
 
     def find_past_messages(self, intake_subject):
@@ -222,8 +223,10 @@ def main(argv=None, *, open_client=None, now=None, out=None, err=None):
         classifier = partial(fellowships_classify.classify_mistral, api_key=api_key)
 
     try:
-        adapter = ProtonInbox(opener(session), label=label)
         checkpoint = fellowships_mail.load_checkpoint(args.data_dir)
+        skipped_ids = [identifier for identifier, entry in checkpoint["messages"].items()
+                       if entry["outcome"] == "skipped"]
+        adapter = ProtonInbox(opener(session), label=label, skipped_ids=skipped_ids)
         if checkpoint["cursor"] is None:
             anchor = adapter.anchor()
             if anchor is not None:

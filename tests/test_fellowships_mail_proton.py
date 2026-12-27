@@ -373,13 +373,17 @@ class CommandTest(ProtonTestCase):
         self.assertEqual(fellowships_status.load_status(self.dir), {})
 
     def test_bootstrap_skips_all_known_ids_in_the_anchor_second(self):
-        client = FakeProton([Summary("anchor", ARRIVED), Summary("old-tie", ARRIVED)])
+        older_ids = [f"old-tie-{index}" for index in range(fellowships_mail_proton.PAGE_LIMIT + 1)]
+        client = FakeProton([Summary(identifier, ARRIVED) for identifier in older_ids],
+                            unreadable=older_ids)
         self.assertEqual(self.run_cli(client)[0], 0)
         self.assertEqual(client.reads, [])
-        client.messages.insert(0, Summary("new-tie", ARRIVED))
+        client.messages[:0] = [Summary("newer", LATER), Summary("new-tie", ARRIVED)]
         code, report, _ = self.run_cli(client)
         self.assertEqual(code, 0)
-        self.assertEqual([row["message_id"] for row in json.loads(report)["results"]], ["new-tie"])
+        self.assertEqual([row["message_id"] for row in json.loads(report)["results"]],
+                         ["new-tie", "newer"])
+        self.assertEqual(client.reads, ["newer", "new-tie"])
 
     def test_the_next_run_checks_only_mail_that_arrived_later(self):
         client = FakeProton([Summary("m-1", ARRIVED)])
