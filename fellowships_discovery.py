@@ -332,10 +332,15 @@ def load_discovery_document(data_dir=None):
 
 
 def save_discovery(document, data_dir=None):
-    directory = _data_dir(data_dir)
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / DISCOVERY_FILE
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as handle:
+    path = _data_dir(data_dir) / DISCOVERY_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_private_json(path, document)
+    return str(path)
+
+
+def write_private_json(path, document):
+    """Replace one private JSON file atomically using a mode-0600 temporary file."""
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
         temp = Path(handle.name)
         try:
             json.dump(document, handle, indent=2)
@@ -346,7 +351,6 @@ def save_discovery(document, data_dir=None):
             os.replace(temp, path)
         finally:
             temp.unlink(missing_ok=True)
-    return str(path)
 
 
 def main(argv=None):

@@ -12,6 +12,7 @@ DATA_DIR_ENV = "FELLOWSHIPS_DATA_DIR"
 SOURCE_FILE = "source.json"
 PROFILE_FILE = "profile.json"
 REVIEWED_FILE = "reviewed.json"
+GENERATED_FILE = "generated-evidence.json"
 REVIEW_MAX_AGE = timedelta(days=30)
 APPLICATION_WINDOWS = ("open", "rolling", "forthcoming", "closed")
 
@@ -99,7 +100,8 @@ def load_shortlist(data_dir=None, now=None):
     profile_path = os.path.join(directory, PROFILE_FILE)
     reviewed_path = os.path.join(directory, REVIEWED_FILE)
     has_source = os.path.isfile(source_path)
-    if not os.path.isfile(profile_path) or not (has_source or os.path.isfile(reviewed_path)):
+    generated_path = os.path.join(directory, GENERATED_FILE)
+    if not os.path.isfile(profile_path) or not any(map(os.path.isfile, (source_path, reviewed_path, generated_path))):
         return _failed(
             "unconfigured",
             f"Add {PROFILE_FILE} and {SOURCE_FILE} or {REVIEWED_FILE} to the private data directory.",
@@ -120,7 +122,20 @@ def load_shortlist(data_dir=None, now=None):
     try:
         source = _read_json(source_path) if has_source else {"opportunities": []}
         profile = _read_json(profile_path)
+        generated_error = False
+        if not review_error:
+            try:
+                generated = _read_json(generated_path)
+                if not isinstance(generated, dict) or not isinstance(generated.get("opportunities"), list):
+                    raise ValueError("expected an opportunities list")
+                reviewed = [*reviewed, *generated["opportunities"]]
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, RecursionError):
+                generated_error = True
         result = build_shortlist(source, profile, now=now, reviewed=reviewed)
+        if generated_error:
+            result["generated_intake_error"] = "Generated evidence is unreadable. Showing operator records only."
         if review_error:
             result["reviewed_intake_error"] = review_error
         return result
