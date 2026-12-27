@@ -141,9 +141,9 @@ class WeeklyVerification(unittest.TestCase):
         }
         self.put('profile.json', self.profile)
 
-    def run_composed_weekly(self, listings, now='2027-01-01'):
+    def run_composed_weekly(self, listings, now='2027-01-01', launcher=('fellowships_weekly.py',)):
         return subprocess.run([
-            sys.executable, 'fellowships_weekly.py', '--data-dir', str(self.directory),
+            sys.executable, *launcher, '--data-dir', str(self.directory),
             '--discovery-replay', str(listings), '--verification-replay', str(self.directory / 'replay.json'),
             '--now', now + 'T00:00:00Z',
         ], text=True, capture_output=True, timeout=10)
@@ -284,6 +284,29 @@ class WeeklyVerification(unittest.TestCase):
         outcomes = json.loads((self.directory / 'generated-evidence.json').read_bytes())['outcomes']
         self.assertEqual({item['id'] for item in outcomes if 'limit' in item['reason']}, {
             'program-7--summer-2027', 'program-8--summer-2027',
+        })
+
+    def test_weekly_deadline_saves_completed_checks_and_defers_due_leads(self):
+        self.setup_openlab()
+        cern = self.url
+        base = 'https://organizer.example/programs/lab'
+        explicit = 'slow-lab--summer-2027'
+        self.put('verification-approvals.json', {explicit: {'official': base + '/slow'},
+                                                  self.openlab_id: {'official': cern}})
+        self.put('verification-organizers.json', [base])
+        listings = self.organizer_feed([('Slow Lab', [base + '/slow']), ('Other Lab', [base + '/other'])])
+        self.put('replay.json', {'pages': {cern: self.page, base + '/slow':
+                                           '<main><h1>Slow Lab Summer 2027</h1></main>', base + '/other': None}})
+        argv = json.dumps([sys.executable, '-c', 'import sys,time; sys.stdin.read(); time.sleep(30)'])
+        launcher = ('-c', 'import fellowships_weekly as w; w.WEEKLY_SECONDS = 0.75; '
+                          'raise SystemExit(w.main())')
+        with patch.dict(os.environ, {'FELLOWSHIPS_EXTRACTOR_ARGV': argv}):
+            result = self.run_composed_weekly(listings, launcher=launcher)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = json.loads((self.directory / 'generated-evidence.json').read_bytes())
+        self.assertEqual([item['id'] for item in self.shortlist()['open']], [self.openlab_id])
+        self.assertEqual({item['id']: item['status'] for item in output['outcomes']}, {
+            self.openlab_id: 'confirmed', explicit: 'deferred', 'other-lab--summer-2027': 'deferred',
         })
 
     def test_weekly_allowlist_holds_html_redirects_and_incomplete_evidence(self):

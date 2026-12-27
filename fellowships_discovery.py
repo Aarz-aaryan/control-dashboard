@@ -420,14 +420,15 @@ def write_private_json(path, document):
             temp.unlink(missing_ok=True)
 
 
-def main(argv=None):
+def main(argv=None, *, bounded_fetch=None):
     parser = argparse.ArgumentParser(description="Run one bounded weekly discovery pass.")
     parser.add_argument("--data-dir")
     parser.add_argument("--replay", help="Read captures from this directory instead of the network.")
     parser.add_argument("--dry-run", action="store_true", help="Print without writing.")
     args = parser.parse_args(argv)
     try:
-        document = discover(fetch=replay_fetch(args.replay) if args.replay else None,
+        fetch = replay_fetch(args.replay) if args.replay else fetch_page
+        document = discover(fetch=(lambda url: bounded_fetch(fetch, url)) if bounded_fetch else fetch,
                             previous=load_discovery(args.data_dir),
                             official_lead=_approved_openlab(args.data_dir))
         if not args.dry_run:

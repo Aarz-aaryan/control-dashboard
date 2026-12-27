@@ -3,9 +3,14 @@ import argparse
 from contextlib import redirect_stdout
 import os
 import sys
+import time
 
 import fellowships_discovery
 import fellowships_verify
+
+
+WEEKLY_SECONDS = 240  # Leave 30 seconds before the scheduler's timeout.
+DISCOVERY_SECONDS = 45
 
 
 def main(argv=None):
@@ -28,11 +33,22 @@ def main(argv=None):
     if args.now:
         verification += ['--now', args.now]
 
+    start = time.monotonic()
+    deadline = start + WEEKLY_SECONDS
+    discovery_deadline = min(deadline, start + DISCOVERY_SECONDS)
+
+    def bounded_fetch(fetch, url):
+        try:
+            with fellowships_verify.time_limit(discovery_deadline):
+                return fetch(url)
+        except fellowships_verify.DeadlineExpired as exc:
+            raise TimeoutError('Weekly discovery deadline reached.') from exc
+
     with open(os.devnull, 'w', encoding='utf-8') as sink, redirect_stdout(sink):
-        discovery_status = fellowships_discovery.main(discovery)
+        discovery_status = fellowships_discovery.main(discovery, bounded_fetch=bounded_fetch)
     if discovery_status == 2:
         return 2
-    verification_status = fellowships_verify.main(verification)
+    verification_status = fellowships_verify.main(verification, deadline=deadline)
     return verification_status or discovery_status
 
 

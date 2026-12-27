@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from html.parser import HTMLParser
 from http.client import HTTPException, HTTPSConnection
@@ -35,6 +36,7 @@ LEAD_LIMIT = 8
 REQUEST_LIMIT = 1_000_000
 RESPONSE_LIMIT = 256_000
 EXTRACTOR_TIMEOUT = 45
+LEAD_SECONDS = 60
 REFERRALS = {
     'Citizenship: see authoritative guidance': ('citizenship', 'citizenship'),
     'Graduation year: see authoritative guidance': ('graduation-year', 'graduation_year'),
@@ -469,6 +471,32 @@ def guidance_rule(lead, url, text, field):
 
 class EvidenceUnavailable(Exception):
     """An external check could not supply evidence for this run."""
+
+
+class DeadlineExpired(Exception):
+    pass
+
+
+@contextmanager
+def time_limit(deadline):
+    """Bound one CLI operation, including DNS and slow response bodies."""
+    if deadline is None:
+        yield
+        return
+
+    def expire(*_):
+        raise DeadlineExpired
+
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise DeadlineExpired
+    previous = signal.signal(signal.SIGALRM, expire)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, remaining)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def checked_fetch(fetch, url):
@@ -931,7 +959,7 @@ def extractor_argv():
     return argv
 
 
-def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts_only=False):
+def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts_only=False, deadline=None):
     argv = extractor_argv()
     approvals = read_optional_json(directory / APPROVALS, {})
     if not isinstance(approvals, dict) or len(approvals) > LEAD_LIMIT:
@@ -976,7 +1004,8 @@ def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts
                 organizer_ids.add(lead_id)
     confirmed = ('confirmed', 'Official source evidence confirmed; applicant eligibility is checked separately.')
     unsupported = ('held', 'Official evidence changed or unsupported; review the approved page.')
-    for lead_id, approval in approvals.items():
+    for lead_id in sorted(approvals, key=lambda lead_id: lead_id != OPENLAB_ID):
+        approval = approvals[lead_id]
         if lead_id not in leads:
             continue
         url = approval['official']
@@ -987,37 +1016,45 @@ def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts
         if not openlab and argv is None:
             outcomes[lead_id] = ('held', f'No extractor configured; set {EXTRACTOR_ENV} to check this lead.')
             continue
+        lead_deadline = min(deadline, time.monotonic() + LEAD_SECONDS) if deadline is not None else None
+        outcome = unsupported
+        draft = record = None
         try:
-            text = checked_fetch(fetch, url)
-            stamp = clock()
-            outcomes[lead_id] = unsupported
-            if openlab:
-                if record := openlab_candidate(leads[lead_id], text, stamp):
-                    records.append(record)
-                    outcomes[lead_id] = confirmed
-            elif isinstance(text, str) and text.lstrip('\ufeff \r\n\t').startswith('<'):
-                if checked := html_draft(leads[lead_id], approval, text, stamp, argv, fetch,
-                                         None if generic_drafts_only else search, clock):
-                    draft, record = checked
-                    if (record and not generic_drafts_only
-                            and (lead_id not in organizer_ids or organizer_location(record['application_url']))):
-                        records.append(record)
-                        outcomes[lead_id] = confirmed
-                    else:
-                        drafts.append(draft)
-                        reason = ('Draft-only mode; automatic promotion disabled.' if generic_drafts_only
-                                  else 'HTML draft only; review unsupported or unconfirmed source claims.')
-                        outcomes[lead_id] = ('draft', reason)
-            elif no_legacy_text or generic_drafts_only or lead_id in organizer_ids:
-                outcomes[lead_id] = ('held', 'This verification mode does not promote legacy plain text.')
-            elif checked := candidate(leads[lead_id], approval, page_lines(text), stamp, fetch, search, clock):
-                record, fallback_text = checked
-                extract([text] if fallback_text is None else [text, fallback_text], argv)
-                records.append(record)
-                outcomes[lead_id] = confirmed
+            with time_limit(lead_deadline):
+                text = checked_fetch(fetch, url)
+                stamp = clock()
+                if openlab:
+                    record = openlab_candidate(leads[lead_id], text, stamp)
+                elif isinstance(text, str) and text.lstrip('\ufeff \r\n\t').startswith('<'):
+                    if checked := html_draft(leads[lead_id], approval, text, stamp, argv, fetch,
+                                             None if generic_drafts_only else search, clock):
+                        draft, record = checked
+                        if (record and not generic_drafts_only
+                                and (lead_id not in organizer_ids or organizer_location(record['application_url']))):
+                            draft = None
+                        else:
+                            record = None
+                            reason = ('Draft-only mode; automatic promotion disabled.' if generic_drafts_only
+                                      else 'HTML draft only; review unsupported or unconfirmed source claims.')
+                            outcome = ('draft', reason)
+                elif no_legacy_text or generic_drafts_only or lead_id in organizer_ids:
+                    outcome = ('held', 'This verification mode does not promote legacy plain text.')
+                elif checked := candidate(leads[lead_id], approval, page_lines(text), stamp, fetch, search, clock):
+                    record, fallback_text = checked
+                    extract([text] if fallback_text is None else [text, fallback_text], argv)
+        except DeadlineExpired:
+            unavailable.add(lead_id)
+            outcomes[lead_id] = (('deferred', 'Weekly verification deadline reached.') if lead_deadline == deadline
+                                 else ('held', 'Lead check timed out. Needs review.'))
         except EvidenceUnavailable as exc:
             unavailable.add(lead_id)
             outcomes[lead_id] = ('held', f'{exc} Needs review.')
+        else:
+            if record is not None:
+                records.append(record)
+            if draft is not None:
+                drafts.append(draft)
+            outcomes[lead_id] = confirmed if record is not None else outcome
     path = directory / GENERATED_FILE
     write_private_json(path, {
         'opportunities': records, 'drafts': drafts,
@@ -1028,7 +1065,7 @@ def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts
     return {'verified': len(records), 'held': len(leads) - len(records)}
 
 
-def main(argv=None):
+def main(argv=None, *, deadline=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data-dir')
     parser.add_argument('--replay', type=Path, help='Use only synthetic local page captures')
@@ -1058,7 +1095,8 @@ def main(argv=None):
                 raise ValueError('--now must be UTC')
             clock = lambda: stamp
         summary = run(_data_dir(args.data_dir), fetch, search, clock,
-                      no_legacy_text=args.no_legacy_text, generic_drafts_only=args.generic_drafts_only)
+                      no_legacy_text=args.no_legacy_text, generic_drafts_only=args.generic_drafts_only,
+                      deadline=deadline)
     except (OSError, ValueError, HTTPException, subprocess.SubprocessError, KeyError, TypeError, RecursionError):
         print('verification failed; generated evidence unchanged. '
               'Check approvals, organizer allowlist, saved leads, pages, and extractor.', file=sys.stderr)
