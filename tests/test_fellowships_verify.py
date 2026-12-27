@@ -78,7 +78,7 @@ class WeeklyVerification(unittest.TestCase):
     def put(self, name, document):
         (self.directory / name).write_text(json.dumps(document), encoding='utf-8')
 
-    def run_weekly(self, *, mode='all', pages=None, search=None, now='2027-01-01T00:00:00Z', timeout=10):
+    def run_weekly(self, *, mode='all', pages=None, search=None, now='2027-01-01T00:00:00Z', timeout=10, flags=()):
         self.put('replay.json', {'pages': {self.url: self.page} if pages is None else pages,
                                  'search': search or {}})
         env = os.environ.copy()
@@ -86,7 +86,7 @@ class WeeklyVerification(unittest.TestCase):
         if mode is not None:
             env['FELLOWSHIPS_EXTRACTOR_ARGV'] = json.dumps([sys.executable, str(self.stub.resolve()), mode])
         return subprocess.run([sys.executable, 'fellowships_verify.py', '--data-dir', str(self.directory),
-                               '--replay', str(self.directory / 'replay.json'), '--now', now],
+                               '--replay', str(self.directory / 'replay.json'), '--now', now, *flags],
                               env=env,
                               text=True, capture_output=True, timeout=timeout)
 
@@ -170,6 +170,15 @@ class WeeklyVerification(unittest.TestCase):
         self.assertEqual(self.shortlist()['counts']['unresolved'], 1)
         self.put('profile.json', {'citizenship': 'UK', 'graduation_year': 2029})
         self.assertEqual(self.shortlist()['counts']['ineligible'], 1)
+
+    def test_operators_can_keep_supported_html_in_draft_only_mode(self):
+        self.setup_organizer_html()
+        result = self.run_weekly(mode='html-proposal', flags=['--generic-drafts-only'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {'verified': 0, 'held': 1})
+        self.assertEqual(self.shortlist()['open'], [])
+        output = json.loads((self.directory / 'generated-evidence.json').read_bytes())
+        self.assertEqual(output['outcomes'][0]['status'], 'draft')
 
     def test_html_with_separate_funding_and_research_supports_later_rolling_intake(self):
         self.put('discovery.json', {'leads': [{

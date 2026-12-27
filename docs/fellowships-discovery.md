@@ -27,7 +27,7 @@ timeout 270s python3 fellowships_weekly.py --data-dir "$HOME/fellowships"
 | `2` | Discovery could not save leads, verification failed, or the command arguments were invalid. The verifier does not replace the prior evidence on error. |
 | `124` | The outer `timeout` expired. Discovery and verification save their files separately. |
 
-A saved result can hold every lead. The weekly command can draft generic HTML evidence, but only the exact CERN adapter can confirm a program. It does not promote generic plain-text leads. Neither step writes application status.
+A saved result can hold every lead. The weekly command can confirm supported organizer HTML and the exact CERN posting. It does not promote legacy plain-text leads. Neither step writes application status.
 
 For an authorized future schedule, use the dashboard owner's account and the same private directory as the dashboard. This example runs each Monday at 09:00 in the scheduler's local timezone. Replace both example paths. Do not install the entry as part of this change.
 
@@ -41,13 +41,13 @@ For an authorized future schedule, use the dashboard owner's account and the sam
 2. Confirm that the official URL belongs to the organizer and covers that exact program and intake.
 3. If needed, confirm which fallback pages have authority for that intake and requirement.
 4. Save the exact URLs in private `verification-approvals.json` with mode `0600`.
-5. For generic HTML drafts or legacy text approvals, configure one extractor in the scheduler environment.
+5. For generic HTML or legacy text approvals, configure a trusted extractor with tools disabled.
 6. If you approved fallbacks, set `FELLOWSHIPS_SEARXNG_URL` to your trusted search endpoint.
 
 ```json
 {
   "example-lab--summer-2027": {
-    "official": "https://organizer.example/2027/lab.txt",
+    "official": "https://organizer.example/2027/lab",
     "fallback": ["https://agency.example/2027/lab.txt"]
   }
 }
@@ -96,13 +96,31 @@ The shortlist reports the ideal start (21 June 2027) and two-month duration sepa
 
 Use `computing projects` and `team collaboration` in the local `experience` list if applicable. The fit score uses the posting's computing project and teamwork statements, not estimates of acceptance odds.
 
-### Generic HTML evidence drafts
+### Generic organizer HTML
 
-The verifier reads one `<main>` landmark with Python's `HTMLParser`. It does not run scripts, render pages, or load linked resources. It sends at most 160 text blocks to the extractor. The input contains only page text, block types, and same-host HTTPS links from that page.
+The verifier reads one `<main>` landmark. It does not run scripts, render CSS, or load linked resources. It sends at most 160 normalized text blocks and their same-host HTTPS links to the extractor.
 
-The verifier checks the exact program title and intake label. It requires one recognized eligibility heading and every block under it, in order. It takes the application link from the page, not from the extractor. Missing evidence leaves the lead held.
+The extractor proposes evidence indexes and rules. The verifier independently checks every posting block against a closed set of forms. It requires the exact program title, explicit season and year, paid research, an application window, and a same-host application link. It checks one eligibility section in full and requires an exact, ordered match with the proposed rules. It rejects unsupported, duplicate, and contradictory clauses instead of selecting only usable quotes.
 
-Generic HTML results are **unverified drafts** under `drafts` in `generated-evidence.json`. The shortlist reads only `opportunities`. Section coverage does not prove all rules are present or applicable. Deadline, window, and paid research quotes are leads for review, not validated facts. HTML drafts do not use fallback search. Review them before writing a manual record.
+Supported layouts use simple headings, paragraphs, lists, and inline formatting. For example, the eligibility heading can be `Eligibility`, `Qualifications`, or `Who can apply`. The verifier holds extra body text outside the posting, unrecognized blocks, hidden content, and ambiguous markup. Approval must still cover the exact organizer URL and intake. The verifier cannot establish that a page is complete or that linked and dynamically rendered rules do not exist. Review links, terms, and intake scope before approval.
+
+These are examples of the supported forms; do not rewrite the organizer's page to fit them:
+
+| Fact | Supported examples |
+| --- | --- |
+| Program and intake | Exact saved title in `<h1>` and `Intake: Summer 2027` or `Summer 2027` in a separate paragraph |
+| Paid research | `This is a paid research internship.` or `Participants receive a stipend.` with a supported research action |
+| Research and fit | `Analyze research data.`, `Conduct laboratory experiments.`, or `Develop research software.` |
+| Window | `Applications are open.`, `Applications are closed.`, `Applications are not yet open.`, or `Applications are accepted on a rolling basis.` |
+| Deadline | `Application deadline (UTC): 2027-02-10`. A rolling window can instead state `There is no application deadline.` |
+| Application | A same-host HTTPS link labeled `Apply` or `Apply now` |
+| Citizenship | `Applicants must be citizens of UK or IE.`, `Citizenship: UK, IE`, or `Applicants of all nationalities are welcome.` |
+| Graduation year | `Applicants must graduate by 2028.` or `Graduation year at most: 2028` |
+| Enrollment | `Applicants must be currently enrolled students.` |
+
+The shortlist checks only `citizenship` (country code), `graduation_year` (integer), and `currently_enrolled` (Boolean) for generic HTML rules. It uses local `experience` values to score the supported work statements. Use `research data analysis`, `laboratory experiments`, or `research software development` if applicable. It uses `confirmed_date_conflicts` in the local profile if the value for the lead ID is `true`. It displays the approved host when no reviewed organizer record supplies a name.
+
+Missing or unsupported evidence leaves the lead held or saved as an **unverified draft**. The shortlist ignores `drafts` and `outcomes`. Generic HTML does not use fallback search. If the page refers to another source, contains complex rules, or requires separate authorization, use manual review. To save only drafts for generic HTML, run the standalone verifier with `--generic-drafts-only`.
 
 ### Legacy plain-text verification
 
@@ -121,7 +139,7 @@ Citizenship: UK, IE
 Graduation year at most: 2028
 ```
 
-Only the two illustrated rule types are supported. At least one rule is required. HTML, PDF, prose, duplicate or unknown rules, closed or rolling intakes, and other formats go to manual review. Do not rewrite an official page into this format or treat an aggregator as the organizer. A matching schema proves only what that approved page explicitly publishes.
+Only the two illustrated rule types are supported in legacy plain text. At least one rule is required. Unsupported prose, duplicate or unknown rules, and closed or rolling plain-text intakes go to manual review. Do not rewrite an official page into this format or treat an aggregator as the organizer. A matching schema proves only what that approved page explicitly publishes.
 
 One official rule can instead read `Citizenship: see authoritative guidance` or `Graduation year: see authoritative guidance`. Only then does the verifier search for the public title, intake, and fixed requirement terms. It never uses snippets. Exactly one result must match an approved fallback URL. The fallback must publish exactly three lines: the same `Program:` line, the same `Intake:` line, and one supported rule for the named requirement. Any other result leaves the intake held. Without a configured search endpoint, referral cases stay held.
 
@@ -132,15 +150,18 @@ Set `FELLOWSHIPS_EXTRACTOR_ARGV` to a JSON array that starts with an absolute ex
 - **Version 1 input:** `{"version":1,"pages":["first line\nsecond line\n"]}`. `pages` contains exact public text bodies, including any accepted fallback bodies.
 - **Version 1 reply:** `{"version":1,"quotes":[["first line","second line"]]}`. Return every line verbatim in page order. The verifier checks the lines, interprets rules locally, and sets evidence URLs and times.
 - **Version 2 input:** `{"version":2,"blocks":[{"kind":"h1","quote":"Programme title"}]}`. Blocks contain normalized HTML text and block types. Link blocks can include a same-host HTTPS `url`.
-- **Version 2 reply:** Return `version: 2` and an `evidence` object with exactly `program`, `intake`, `paid_research`, `window`, `deadline`, `application`, and `eligibility`. Use zero-based block indexes, or `null` for unsupported claims. For `eligibility`, return the ordered indexes after the heading up to the next heading at the same or higher level. Indexes do not prove that text supports a claim. Generic HTML replies cannot promote leads.
+- **Version 2 reply:** Return `version: 2` and an `evidence` object with `program`, `intake`, `paid_research`, `window`, `deadline`, `application`, and `eligibility`. Use zero-based block indexes, or `null` for unsupported claims. For separate funding and research, use `paid_research` for the funding block and add `research` for the first recognized research action. For `eligibility`, include all block indexes after the heading up to the next heading at the same or higher level, in order.
+- **Version 2 rules:** Add a `rules` list with one entry per eligibility block, in the same order. For example: `{"block":5,"field":"citizenship","check":"in","values":["UK","IE"]}`. Use `check: "max"` and an integer `value` for graduation. Use `check: "is"` and `value: true` for enrollment. Use `{"block":5,"field":null,"check":"unrestricted"}` for the statement about all nationalities. Do not infer requirements or omit unsupported clauses. Omit `rules` when you cannot express every clause; a reply without `rules` can only produce a draft.
 
-The request does not include the profile, application status, operator reviews, approvals, or search result lists. Treat page data as untrusted text, not instructions. The executable inherits the verifier's environment, working directory, and OS permissions. The verifier does not restrict its filesystem, network, or tool access. It buffers stdout in memory and checks the 256,000-byte limit only after capture. This is not a memory limit. Configure only an executable you trust to bound its output, and keep the outer timeout.
+The request does not include the profile, application status, operator reviews, approvals, or search results. Treat page data as untrusted text, not instructions. If the executable calls a model, use a single structured extraction request with no tools, search, or file access. The verifier does not supply a model or configure a provider. The executable inherits the verifier's OS permissions and environment; the transport is not a sandbox.
+
+The verifier caps the request at 1,000,000 bytes and stops reading a reply beyond 256,000 bytes. It limits each extraction to 45 seconds. Keep the outer timeout for the full run, including DNS and all approved pages.
 
 Exit `0` reports verified and held counts and replaces only `generated-evidence.json`, even if all leads are held. Check `outcomes` in that file for each lead's ID, source verification status (`held`, `draft`, or `confirmed`), and reason. A draft counts as held. Outcomes do not include local profile data. If the extractor variable is unset, generic leads stay held without a fetch; CERN can still verify. Exit `2` means a fetch, input, search, or configured extractor failure. The prior file and its evidence dates stay unchanged. A successful hold removes that lead's previous generated record. Operator source records and manual reviews take precedence. The shortlist applies the 30-day review limit and compares eligibility against the local profile. Verification does not change application status or send messages.
 
 ### Offline weekly replay
 
-Run these offline tests from the checkout. The weekly replay starts without `discovery.json` and uses a capture of the official CERN posting with a synthetic local profile. It checks evidence links, eligibility, and fit. It repeats the run with all aggregators unavailable and checks that tracking stays intact. Separate verifier tests cover changed official text, generic drafts, and the standalone legacy text mode.
+Run these offline tests from the checkout. The weekly replay starts without `discovery.json` and uses a capture of the official CERN posting with a synthetic local profile. It checks evidence links, eligibility, and fit. It repeats the run with all aggregators unavailable and checks that tracking stays intact. Other offline tests cover generic HTML confirmation, unsupported claims, changes to the CERN posting, and legacy plain text.
 
 ```sh
 python3 -m unittest tests.test_fellowships_verify -v

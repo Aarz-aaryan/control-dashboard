@@ -555,7 +555,8 @@ def html_draft(lead, url, text, stamp, argv):
         return None
     result = extractor_reply({'version': 2, 'blocks': blocks}, argv)
     fields = {'program', 'intake', 'paid_research', 'window', 'deadline', 'application'}
-    if (not isinstance(result, dict) or set(result) not in ({'version', 'evidence'}, {'version', 'evidence', 'rules'})
+    if (not isinstance(result, dict)
+            or set(result) not in ({'version', 'evidence'}, {'version', 'evidence', 'rules'})
             or type(result['version']) is not int or result['version'] != 2
             or not isinstance(result['evidence'], dict)):
         raise ValueError('invalid HTML extractor response')
@@ -769,7 +770,7 @@ def read_json(path):
     return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_keys)
 
 
-def run(directory, fetch, search, clock, *, no_legacy_text=False):
+def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts_only=False):
     approvals = read_json(directory / APPROVALS)
     if not isinstance(approvals, dict) or len(approvals) > LEAD_LIMIT:
         raise ValueError('expected at most eight lead approvals')
@@ -827,15 +828,17 @@ def run(directory, fetch, search, clock, *, no_legacy_text=False):
         if isinstance(text, str) and text.lstrip('\ufeff \r\n\t').startswith('<'):
             if checked := html_draft(leads[lead_id], url, text, stamp, argv):
                 draft, record = checked
-                if record:
+                if record and not generic_drafts_only:
                     records.append(record)
                     outcomes[lead_id] = confirmed
                 else:
                     drafts.append(draft)
-                    outcomes[lead_id] = ('draft', 'HTML draft only; review unsupported or unconfirmed source claims.')
+                    reason = ('Draft-only mode; automatic promotion disabled.' if generic_drafts_only
+                              else 'HTML draft only; review unsupported or unconfirmed source claims.')
+                    outcomes[lead_id] = ('draft', reason)
             continue
-        if no_legacy_text:
-            outcomes[lead_id] = ('held', 'Weekly verification does not promote legacy plain text.')
+        if no_legacy_text or generic_drafts_only:
+            outcomes[lead_id] = ('held', 'This verification mode does not promote legacy plain text.')
             continue
         checked = candidate(leads[lead_id], approval, page_lines(text), stamp, fetch, search, clock)
         if checked is not None:
@@ -861,6 +864,7 @@ def main(argv=None):
     parser.add_argument('--replay', type=Path, help='Use only synthetic local page captures')
     parser.add_argument('--now', help='Fixed UTC timestamp (replay only)')
     parser.add_argument('--no-legacy-text', action='store_true', help='Do not promote legacy plain-text pages')
+    parser.add_argument('--generic-drafts-only', action='store_true', help='Save generic HTML as drafts only')
     args = parser.parse_args(argv)
     try:
         fetch, clock = fetch_page, lambda: datetime.now(timezone.utc)
@@ -884,7 +888,7 @@ def main(argv=None):
                 raise ValueError('--now must be UTC')
             clock = lambda: stamp
         summary = run(_data_dir(args.data_dir), fetch, search, clock,
-                      no_legacy_text=args.no_legacy_text)
+                      no_legacy_text=args.no_legacy_text, generic_drafts_only=args.generic_drafts_only)
     except (OSError, ValueError, HTTPException, subprocess.SubprocessError, KeyError, TypeError, RecursionError):
         print('verification failed; generated evidence unchanged. Check approvals, saved leads, pages, and extractor.',
               file=sys.stderr)
