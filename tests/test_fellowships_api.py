@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timezone
 from unittest import mock
@@ -67,6 +68,35 @@ class FellowshipsRouteTests(unittest.TestCase):
             [lead["id"] for lead in payload["leads"]],
             [lead["id"] for lead in written["leads"]],
         )
+
+    def test_an_inflight_read_cannot_cache_data_from_before_invalidation(self):
+        path = fellowships_api.DISCOVERY_PATH
+        loaded = threading.Event()
+        resume = threading.Event()
+
+        def old_snapshot():
+            loaded.set()
+            if not resume.wait(5):
+                raise TimeoutError("test did not release the read")
+            return {"status": "old"}
+
+        snapshots = iter((old_snapshot, lambda: {"status": "new"}))
+
+        def loader():
+            return next(snapshots)()
+        with mock.patch.dict(fellowships_api.SOURCES, {path: (loader, 60)}):
+            reader = threading.Thread(target=fellowships_api.serve, args=(FakeHandler(), path))
+            reader.start()
+            try:
+                self.assertTrue(loaded.wait(5))
+                fellowships_api.invalidate(path)
+            finally:
+                resume.set()
+                reader.join(5)
+            self.assertFalse(reader.is_alive())
+            handler = FakeHandler()
+            fellowships_api.serve(handler, path)
+        self.assertEqual(json.loads(handler.body)["status"], "new")
 
     def test_an_unconfigured_discovery_route_still_answers(self):
         data_dir = self.data_dir()

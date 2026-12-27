@@ -27,6 +27,7 @@ SOURCES = {
 
 _lock = threading.Lock()
 _cache = {}
+_generation = dict.fromkeys(SOURCES, 0)
 _source_locks = {path: threading.Lock() for path in SOURCES}
 
 
@@ -34,6 +35,7 @@ def invalidate(path=SHORTLIST_PATH):
     """Drop a cached payload so a write is visible on the next read."""
     with _lock:
         _cache.pop(path, None)
+        _generation[path] += 1
 
 
 def serve(handler, path):
@@ -143,6 +145,7 @@ def _payload(path=SHORTLIST_PATH):
     now = time.time()
     with _lock:
         cached = _cache.get(path)
+        generation = _generation[path]
     if not cached or now - cached["fetched_at"] >= ttl:
         payload = loader()
         if path == SHORTLIST_PATH:
@@ -152,7 +155,8 @@ def _payload(path=SHORTLIST_PATH):
                 item["history_available"] = bool(item.pop("mail_history_subject")) and enabled
         cached = {"payload": payload, "fetched_at": now}
         with _lock:
-            _cache[path] = cached
+            if _generation[path] == generation:
+                _cache[path] = cached
     return cached["payload"]
 
 
