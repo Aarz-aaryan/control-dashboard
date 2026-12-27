@@ -30,6 +30,19 @@ class ApprovedTransport(unittest.TestCase):
             self.assertEqual(request.call_count, 1)
             self.assertEqual(request.call_args.args[:2], ('GET', '/approved?q=1'))
 
+    def test_approved_html_response_reaches_reader(self):
+        body = b'<main><h1>Summer Student Programme</h1></main>'
+        sock = Mock()
+        sock.makefile.return_value = io.BytesIO(
+            b'HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: '
+            + str(len(body)).encode() + b'\r\n\r\n' + body)
+        response = HTTPResponse(sock)
+        response.begin()
+        with patch.object(HTTPSConnection, 'request') as request, patch.object(
+                HTTPSConnection, 'getresponse', return_value=response):
+            self.assertEqual(fetch_page('https://careers.cern/jobs/summer-2027'), body.decode())
+            self.assertEqual(request.call_args.args[:2], ('GET', '/jobs/summer-2027'))
+
     def test_private_dns_answer_is_rejected_before_connect(self):
         import socket
         answer = (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.1', 443))
@@ -89,6 +102,33 @@ class WeeklyVerification(unittest.TestCase):
         self.assertEqual((self.directory / 'generated-evidence.json').stat().st_mode & 0o777, 0o600)
         self.put('profile.json', {'citizenship': 'FR'})
         self.assertEqual(self.shortlist()['counts']['ineligible'], 1)
+
+    def test_cern_layout_saves_grounded_draft_outside_shortlist(self):
+        page = (self.stub.parent / 'cern-layout.html').read_text()
+        self.url = 'https://careers.cern/jobs/summer-2027'
+        self.approve()
+        self.put('discovery.json', {'leads': [{
+            'id': 'lab--summer-2027', 'program': 'CERN Summer Student Programme',
+            'source_urls': ['https://listing.example/lab'],
+            'intake': {'season': 'summer', 'year': 2027},
+        }]})
+        result = self.run_weekly(pages={self.url: page}, mode='html')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = json.loads((self.directory / 'generated-evidence.json').read_bytes())
+        self.assertEqual(output['opportunities'], [])
+        draft, = output['drafts']
+        self.assertEqual(draft['status'], 'unverified')
+        self.assertEqual(draft['evidence']['application']['url'], 'https://careers.cern/jobs/summer-2027/apply')
+        self.assertEqual(draft['evidence']['eligibility'][1]['quote'],
+                         'You have completed at least six semesters of full-time studies.')
+        self.assertEqual(self.shortlist()['open'], [])
+        external = page.replace('/jobs/summer-2027/apply', 'https://external.example/apply')
+        for mode, unresolved in [('html-omit', page), ('html', external)]:
+            with self.subTest(mode=mode):
+                result = self.run_weekly(pages={self.url: unresolved}, mode=mode)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads((self.directory / 'generated-evidence.json').read_bytes())['drafts'], [])
+                self.assertEqual(self.shortlist()['open'], [])
 
     def test_omitted_quote_does_not_promote_or_refresh_previous_evidence(self):
         path = self.directory / 'generated-evidence.json'

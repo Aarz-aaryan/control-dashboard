@@ -3,6 +3,24 @@ import json
 import sys
 
 request = json.load(sys.stdin)
+if request['version'] == 2:
+    assert set(request) == {'version', 'blocks'}
+    quotes = [block['quote'] for block in request['blocks']]
+    for excluded in ('Search jobs', 'Hidden fake evidence', 'Site information'):
+        assert excluded not in quotes
+    claims = {key: quotes.index(quote) for key, quote in {
+        'program': 'CERN Summer Student Programme',
+        'intake': 'Summer 2027',
+        'paid_research': 'Join a research team and receive a daily allowance.',
+        'window': 'Applications are open until 31 January 2027 at 23:59 CET.',
+        'deadline': 'Applications are open until 31 January 2027 at 23:59 CET.',
+        'application': 'Apply now',
+    }.items()}
+    claims['eligibility'] = [quotes.index('You are a national of a CERN Member or Associate Member State.')]
+    if sys.argv[1] != 'html-omit':
+        claims['eligibility'].append(quotes.index('You have completed at least six semesters of full-time studies.'))
+    json.dump({'version': 2, 'evidence': claims}, sys.stdout)
+    sys.exit(0)
 assert set(request) == {'version', 'pages'} and request['version'] == 1
 quotes = [text.splitlines() for text in request['pages']]
 if sys.argv[1] == 'omit':

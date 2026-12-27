@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import date, datetime, timezone
+from html.parser import HTMLParser
 from http.client import HTTPException, HTTPSConnection
 import ipaddress
 import json
@@ -12,7 +13,7 @@ import re
 import socket
 import subprocess
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 from fellowships import GENERATED_FILE, SEASON_MONTH, intake_label
@@ -22,6 +23,8 @@ from fellowships_research import NoRedirect, SEARXNG_URL_ENV, TOPICS, search_pub
 APPROVALS = 'verification-approvals.json'
 EXTRACTOR_ENV = 'FELLOWSHIPS_EXTRACTOR_ARGV'
 PAGE_LIMIT = 8192
+HTML_LIMIT = 512_000
+BLOCK_LIMIT = 160
 LEAD_LIMIT = 8
 RESPONSE_LIMIT = 256_000
 REFERRALS = {
@@ -70,17 +73,144 @@ class PublicHTTPS(HTTPSHandler):
 def fetch_page(url):
     exact_https(url)
     opener = build_opener(ProxyHandler({}), NoRedirect(), PublicHTTPS())
-    with opener.open(Request(url, headers={'Accept': 'text/plain'}), timeout=8) as response:
+    with opener.open(Request(url, headers={'Accept': 'text/html, text/plain'}), timeout=8) as response:
         if response.status != 200:
             raise ValueError('expected HTTP 200')
-        if (response.headers.get_content_type() != 'text/plain' or not response.headers.get('Content-Type')
+        media_type = response.headers.get_content_type()
+        if (media_type not in {'text/html', 'text/plain'} or not response.headers.get('Content-Type')
                 or response.headers.get('Content-Encoding', 'identity').lower() != 'identity'
                 or response.headers.get_content_charset() not in (None, 'utf-8', 'us-ascii')):
             return None  # Unsupported representation, not proof of eligibility.
-        raw = response.read(PAGE_LIMIT + 1)
-        if len(raw) > PAGE_LIMIT or response.length not in (None, 0):
+        limit = HTML_LIMIT if media_type == 'text/html' else PAGE_LIMIT
+        raw = response.read(limit + 1)
+        if len(raw) > limit or response.length not in (None, 0):
             raise ValueError('page exceeds the byte limit or is incomplete')
     return raw.decode('utf-8')
+
+
+class PageBlocks(HTMLParser):
+    """Collect bounded text blocks from a single HTML main landmark."""
+
+    headings = frozenset(f'h{level}' for level in range(1, 7))
+    boundaries = headings | {'p', 'li', 'dt', 'dd', 'td', 'th', 'div', 'section', 'article', 'br', 'a'}
+    excluded = {'script', 'style', 'template', 'noscript', 'svg', 'iframe', 'nav', 'footer', 'aside'}
+    void = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param',
+            'source', 'track', 'wbr'}
+
+    def __init__(self, url):
+        super().__init__()
+        self.url = url
+        self.host = exact_https(url)
+        self.blocks = []
+        self.parts = []
+        self.kind = 'text'
+        self.href = None
+        self.skipped = []
+        self.active = False
+        self.landmarks = 0
+        self.finished = False
+        self.has_base = False
+
+    def flush(self):
+        quote = ' '.join(''.join(self.parts).split())
+        if quote:
+            if len(self.blocks) >= BLOCK_LIMIT or len(quote) > 1000:
+                raise ValueError('HTML text exceeds block limits')
+            block = {'kind': self.kind, 'quote': quote}
+            if self.href:
+                block['url'] = self.href
+            self.blocks.append(block)
+        self.parts.clear()
+        self.kind, self.href = 'text', None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == 'base':
+            self.has_base = True
+        if self.skipped or tag in self.excluded or 'hidden' in attrs or attrs.get('aria-hidden') == 'true':
+            if tag not in self.void:
+                self.skipped.append(tag)
+            return
+        if tag == 'main':
+            self.landmarks += 1
+            self.active = True
+        if self.active and tag in self.boundaries:
+            self.flush()
+            if tag in self.headings or tag == 'a':
+                self.kind = tag
+            href = attrs.get('href') if tag == 'a' else None
+            if href and not any(ord(c) <= 32 for c in href):
+                try:
+                    resolved = urljoin(self.url, href)
+                    if exact_https(resolved) == self.host:
+                        self.href = resolved
+                except ValueError:
+                    pass
+
+    def handle_endtag(self, tag):
+        if self.skipped:
+            if self.skipped[-1] == tag:
+                self.skipped.pop()
+            return
+        if self.active and (tag in self.boundaries or tag == 'main'):
+            self.flush()
+            if tag == 'main':
+                self.active = False
+                self.finished = True
+
+    def handle_data(self, data):
+        if self.active and not self.skipped:
+            self.parts.append(data)
+
+
+def html_draft(lead, url, text, stamp, argv):
+    if len(text.encode('utf-8')) > HTML_LIMIT:
+        return None
+    parser = PageBlocks(url)
+    try:
+        parser.feed(text)
+        parser.close()
+    except ValueError:
+        return None
+    blocks = parser.blocks
+    if parser.landmarks != 1 or not parser.finished or parser.has_base or not blocks:
+        return None
+    result = extractor_reply({'version': 2, 'blocks': blocks}, argv)
+    fields = {'program', 'intake', 'paid_research', 'window', 'deadline', 'application'}
+    if (not isinstance(result, dict) or set(result) != {'version', 'evidence'}
+            or type(result['version']) is not int or result['version'] != 2
+            or not isinstance(result['evidence'], dict)):
+        raise ValueError('invalid HTML extractor response')
+    claims = result['evidence']
+    if set(claims) != fields | {'eligibility'}:
+        raise ValueError('invalid HTML evidence fields')
+    rules = claims['eligibility']
+    if (not isinstance(rules, list) or not 1 <= len(rules) <= len(blocks)
+            or any(type(i) is not int or not 0 <= i < len(blocks) for i in rules + [claims[k] for k in fields])):
+        return None
+    intake = lead.get('intake')
+    if (not isinstance(intake, dict) or not isinstance(intake.get('season'), str)
+            or intake['season'] not in SEASON_MONTH
+            or type(intake.get('year')) is not int or not 2000 <= intake['year'] <= 2099):
+        return None
+    application = blocks[claims['application']]
+    if (blocks[claims['program']]['kind'] != 'h1' or blocks[claims['program']]['quote'] != lead.get('program')
+            or blocks[claims['intake']]['quote'] != intake_label(intake) or 'url' not in application):
+        return None
+    sections = [i for i, block in enumerate(blocks) if block['kind'] in parser.headings
+                and block['quote'].casefold() in {'eligibility', 'eligibility criteria', 'qualifications'}]
+    if len(sections) != 1:
+        return None
+    start = sections[0]
+    end = next((i for i in range(start + 1, len(blocks))
+                if blocks[i]['kind'] in parser.headings and blocks[i]['kind'] <= blocks[start]['kind']), len(blocks))
+    if rules != list(range(start + 1, end)):
+        return None
+    grounded = {key: evidence(url, blocks[claims[key]]['quote'], stamp) for key in sorted(fields)}
+    grounded['application']['url'] = application['url']
+    grounded['eligibility_heading'] = evidence(url, blocks[start]['quote'], stamp)
+    grounded['eligibility'] = [evidence(url, blocks[i]['quote'], stamp) for i in rules]
+    return {'id': lead['id'], 'status': 'unverified', 'evidence': grounded}
 
 
 def page_lines(text):
@@ -188,12 +318,16 @@ def evidence(url, quote, stamp):
     return {'source_url': url, 'quote': quote, 'retrieved_at': stamp.isoformat()}
 
 
-def extract(texts, argv):
-    reply = subprocess.run(argv, input=json.dumps({'version': 1, 'pages': texts}).encode(),
+def extractor_reply(request, argv):
+    reply = subprocess.run(argv, input=json.dumps(request).encode(),
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45, check=True)
     if len(reply.stdout) > RESPONSE_LIMIT:
         raise ValueError('extractor response exceeds limit')
-    result = json.loads(reply.stdout, object_pairs_hook=unique_keys)
+    return json.loads(reply.stdout, object_pairs_hook=unique_keys)
+
+
+def extract(texts, argv):
+    result = extractor_reply({'version': 1, 'pages': texts}, argv)
     if (not isinstance(result, dict) or set(result) != {'version', 'quotes'}
             or type(result['version']) is not int or result['version'] != 1
             or result['quotes'] != [page_lines(text) for text in texts]):
@@ -240,13 +374,19 @@ def run(directory, fetch, search, clock):
         if lead['id'] in leads:
             raise ValueError('duplicate discovery lead ID')
         leads[lead['id']] = lead
-    records, texts = [], []
+    records, texts, drafts = [], [], []
     for lead_id, approval in approvals.items():
         if lead_id not in leads:
             continue
         url = approval['official']
         text = fetch(url)
-        checked = candidate(leads[lead_id], approval, page_lines(text), clock(), fetch, search, clock)
+        stamp = clock()
+        if isinstance(text, str) and text.lstrip('\ufeff \r\n\t').startswith('<'):
+            draft = html_draft(leads[lead_id], url, text, stamp, argv)
+            if draft is not None:
+                drafts.append(draft)
+            continue
+        checked = candidate(leads[lead_id], approval, page_lines(text), stamp, fetch, search, clock)
         if checked is not None:
             record, fallback_text = checked
             records.append(record)
@@ -255,7 +395,7 @@ def run(directory, fetch, search, clock):
                 texts.append(fallback_text)
     if texts:
         extract(texts, argv)
-    write_private_json(directory / GENERATED_FILE, {'opportunities': records})
+    write_private_json(directory / GENERATED_FILE, {'opportunities': records, 'drafts': drafts})
     return {'verified': len(records), 'held': len(leads) - len(records)}
 
 
