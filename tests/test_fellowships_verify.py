@@ -280,11 +280,85 @@ class WeeklyVerification(unittest.TestCase):
         with patch.dict(os.environ, {'FELLOWSHIPS_EXTRACTOR_ARGV': json.dumps([sys.executable])}):
             result = self.run_composed_weekly(listings)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), {'verified': 0, 'held': 11})
+        self.assertEqual(json.loads(result.stdout), {'verified': 0, 'held': 9, 'deferred': 2})
         outcomes = json.loads((self.directory / 'generated-evidence.json').read_bytes())['outcomes']
         self.assertEqual({item['id'] for item in outcomes if 'limit' in item['reason']}, {
             'program-7--summer-2027', 'program-8--summer-2027',
         })
+
+    def test_weekly_full_exact_frontier_still_checks_trusted_organizers(self):
+        self.setup_openlab()
+        base = 'https://organizer.example/programs/lab'
+        exact = [(f'Exact {i}', f'{base}/exact/{i}') for i in range(7)]
+        listings = self.organizer_feed([*[(name, [url]) for name, url in exact],
+                                        ('Trusted One', [base + '/trusted'])])
+        self.put('verification-organizers.json', [base])
+        self.put('verification-approvals.json', {self.openlab_id: {'official': self.url}, **{
+            f'exact-{i}--summer-2027': {'official': url} for i, (_, url) in enumerate(exact)}})
+        self.put('replay.json', {'pages': {self.url: self.page, base + '/trusted': None,
+                                           **{url: None for _, url in exact}}})
+        checked = set()
+        for day in ('2027-01-01', '2027-01-08'):
+            with patch.dict(os.environ, {'FELLOWSHIPS_EXTRACTOR_ARGV': json.dumps([sys.executable])}):
+                result = self.run_composed_weekly(listings, day)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            outcomes = json.loads((self.directory / 'generated-evidence.json').read_bytes())['outcomes']
+            current = {item['id'] for item in outcomes if 'checked_at' in item}
+            self.assertEqual(len(current), 8)
+            self.assertTrue({self.openlab_id, 'trusted-one--summer-2027'} <= current)
+            checked |= current
+        self.assertEqual(len(checked), 9)
+
+    def test_weekly_rotates_to_ninth_organizer_and_keeps_only_fresh_not_due_records(self):
+        self.setup_organizer_html()
+        (self.directory / 'verification-approvals.json').unlink()
+        base = 'https://organizer.example/programs/lab'
+        official = base + '/ninth'
+        lead_id = 'example-lab--summer-2027'
+        self.put('verification-organizers.json', [base])
+        others = [(f'Alpha {i}', f'{base}/a{i}') for i in range(8)] + [
+            (f'Zulu {i}', f'{base}/z{i}') for i in range(7)]
+        listings = self.organizer_feed([(name, [url]) for name, url in [*others, ('Example Lab', official)]])
+        page = self.page.replace('<h1>Example Lab</h1>', '<h1>Example Lab Summer 2027</h1>')
+        pages = {official: page, **{url: None for _, url in others}}
+        path = self.directory / 'generated-evidence.json'
+        argv = [sys.executable, str(self.stub.resolve()), 'html-proposal-discovered']
+
+        def run(day, *, config=argv):
+            with patch.dict(os.environ, {'FELLOWSHIPS_EXTRACTOR_ARGV': json.dumps(config)}):
+                result = self.run_composed_weekly(listings, day)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            output = json.loads(path.read_bytes())
+            outcome = next(item for item in output['outcomes'] if item['id'] == lead_id)
+            return output, outcome
+
+        self.put('replay.json', {'pages': pages})
+        first, outcome = run('2027-01-01')
+        self.assertEqual(outcome['status'], 'deferred')
+        self.assertEqual(first['opportunities'], [])
+        second, outcome = run('2027-01-08')
+        self.assertEqual(outcome['status'], 'confirmed')
+        prior, = second['opportunities']
+        third, outcome = run('2027-01-15')
+        self.assertEqual(outcome['status'], 'deferred')
+        self.assertEqual(third['opportunities'], [prior])
+        self.assertEqual(self.shortlist('2027-01-15')['open'][0]['reviewed_at'], '2027-01-08T00:00:00+00:00')
+
+        fourth, outcome = run('2027-01-22', config=[sys.executable, '-c',
+                                                     'import sys; sys.stdin.read(); print("{")'])
+        self.assertEqual(outcome['status'], 'held')
+        self.assertEqual(fourth['last_verified'], [prior])
+        self.assertEqual(fourth['opportunities'], [])
+        fifth, outcome = run('2027-01-29')
+        self.assertEqual(outcome['status'], 'deferred')
+        self.assertEqual(fifth['opportunities'], [])  # Never reactivate the last_verified snapshot.
+
+        for day, deadline in (('2027-02-08', prior['deadline']), ('2027-01-16', '2027-01-15')):
+            with self.subTest(day=day, deadline=deadline):
+                self.put('generated-evidence.json', {**second, 'opportunities': [{**prior, 'deadline': deadline}]})
+                output, outcome = run(day)
+                self.assertEqual(outcome['status'], 'deferred')
+                self.assertEqual(output['opportunities'], [])
 
     def test_weekly_deadline_saves_completed_checks_and_defers_due_leads(self):
         self.setup_openlab()
@@ -853,6 +927,16 @@ class WeeklyVerification(unittest.TestCase):
                 with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                     self.assertEqual(verify_main(['--data-dir', str(self.directory)]), 2)
                 self.assertEqual(path.read_bytes(), before)
+
+    def test_invalid_live_search_config_is_fatal_before_replacing_evidence(self):
+        self.assertEqual(self.run_weekly().returncode, 0)
+        path = self.directory / 'generated-evidence.json'
+        before = path.read_bytes()
+        with (patch.dict(os.environ, {'FELLOWSHIPS_EXTRACTOR_ARGV': json.dumps([sys.executable]),
+                                     'FELLOWSHIPS_SEARXNG_URL': 'not a URL'}),
+              patch('fellowships_verify.fetch_page', return_value=None), redirect_stderr(io.StringIO())):
+            self.assertEqual(verify_main(['--data-dir', str(self.directory)]), 2)
+        self.assertEqual(path.read_bytes(), before)
 
     def test_conflicting_unknown_or_unapproved_evidence_is_held(self):
         for page in (self.page + 'Citizenship: FR\n', self.page + 'Enrollment: current students only\n',

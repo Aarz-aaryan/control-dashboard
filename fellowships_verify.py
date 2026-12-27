@@ -20,12 +20,12 @@ import time
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
-from fellowships import GENERATED_FILE, OPENLAB_ID, SEASON_MONTH, intake_label
+from fellowships import GENERATED_FILE, OPENLAB_ID, SEASON_MONTH, _review_stamp, application_window_at, intake_label
 from fellowships_discovery import (
     APPROVALS, MAX_ORGANIZER_LINKS, OPENLAB_TITLE, OPENLAB_URL, _data_dir, load_discovery, organizer_location,
     write_private_json,
 )
-from fellowships_research import NoRedirect, SEARXNG_URL_ENV, TOPICS, search_public
+from fellowships_research import NoRedirect, SEARXNG_URL_ENV, TOPICS, search_endpoint, search_public
 
 EXTRACTOR_ENV = 'FELLOWSHIPS_EXTRACTOR_ARGV'
 ORGANIZER_ALLOWLIST = 'verification-organizers.json'
@@ -881,24 +881,16 @@ def read_json(path):
     return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_keys)
 
 
-def last_verified(path, unavailable, leads, approvals):
-    """Keep the last verified snapshot out of the shortlist during an outage."""
-    if not unavailable:
-        return []
-    try:
-        previous = read_json(path)
-    except (FileNotFoundError, ValueError, RecursionError):
-        return []
-    if not isinstance(previous, dict):
-        return []
+def previous_records(previous, leads, approvals, keys):
+    """Match previous snapshots to current lead identities and approved URLs."""
     retained = {}
-    for key in ('last_verified', 'opportunities'):
+    for key in keys:
         records = previous.get(key)
         if not isinstance(records, list):
             continue
         for record in records:
             lead_id = record.get('id') if isinstance(record, dict) else None
-            if not isinstance(lead_id, str) or lead_id not in unavailable:
+            if not isinstance(lead_id, str) or lead_id not in approvals:
                 continue
             lead, approval = leads[lead_id], approvals[lead_id]
             sources = [approval['official'], *approval.get('fallback', [])]
@@ -908,7 +900,7 @@ def last_verified(path, unavailable, leads, approvals):
                     and all(isinstance(rule, dict) and isinstance(rule.get('evidence'), dict)
                             and rule['evidence'].get('source_url') in sources for rule in rules)):
                 retained[lead_id] = record
-    return list(retained.values())
+    return retained
 
 
 def read_optional_json(path, default):
@@ -947,6 +939,32 @@ def matching_postings(lead, scopes):
     return matches
 
 
+def verification_order(approvals, organizer_ids, previous):
+    queue = previous.get('check_order', [])
+    if not isinstance(queue, list):
+        queue = []
+    queue = dict.fromkeys([*(key for key in queue if isinstance(key, str) and key in approvals), *approvals])
+    cern = [OPENLAB_ID] if OPENLAB_ID in approvals else []
+    exact = [key for key in queue if key not in organizer_ids and key != OPENLAB_ID]
+    organizer = [key for key in queue if key in organizer_ids]
+    # Reserve one organizer slot, and check it after CERN and the first exact approval.
+    exact = exact[:LEAD_LIMIT - len(cern) - bool(organizer)]
+    organizer = organizer[:LEAD_LIMIT - len(cern) - len(exact)]
+    return cern + exact[:1] + organizer[:1] + exact[1:] + organizer[1:], queue
+
+
+def retain_active(record, now, *, html_only=False, drafts_only=False, organizer=False):
+    if (drafts_only or (html_only and 'research_evidence' not in record)
+            or (organizer and not organizer_location(record.get('application_url')))
+            or not _review_stamp(record, now)):
+        return False
+    try:
+        window, _ = application_window_at(record, now)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return window in ('open', 'rolling', 'forthcoming')
+
+
 def extractor_argv():
     config = os.environ.get(EXTRACTOR_ENV)
     if config is None:
@@ -983,44 +1001,52 @@ def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts
         if lead['id'] in leads:
             raise ValueError('duplicate discovery lead ID')
         leads[lead['id']] = lead
+    path = directory / GENERATED_FILE
+    try:
+        previous = read_optional_json(path, {})
+    except (ValueError, RecursionError):
+        previous = {}
+    if not isinstance(previous, dict):
+        previous = {}
     records, drafts = [], []
     unavailable = set()
+    checked_at = {}
     outcomes = {lead_id: ('held', 'Unapproved: add an exact official URL after review.') for lead_id in leads}
     scopes = organizer_scopes(directory)
     organizer_ids = set()
-    if scopes:
-        # Explicit entries reserve slots before the stable discovery order fills the remaining slots.
-        for lead_id, lead in leads.items():
-            if lead_id in approvals or lead_id == OPENLAB_ID or not stated_intake(lead.get('intake')):
-                continue
-            matches = matching_postings(lead, scopes)
-            if len(matches) > 1:
-                outcomes[lead_id] = ('held', 'Multiple allowlisted posting URLs; review the exact intake.')
-            elif matches:
-                if len(approvals) == LEAD_LIMIT:
-                    outcomes[lead_id] = ('held', 'Outside the automatic verification limit for this run.')
-                    continue
-                approvals[lead_id] = {'official': matches.pop()}
-                organizer_ids.add(lead_id)
+    for lead_id, lead in leads.items():
+        if lead_id in approvals or lead_id == OPENLAB_ID or not stated_intake(lead.get('intake')):
+            continue
+        matches = matching_postings(lead, scopes)
+        if len(matches) > 1:
+            outcomes[lead_id] = ('held', 'Multiple allowlisted posting URLs; review the exact intake.')
+        elif matches:
+            approvals[lead_id] = {'official': matches.pop()}
+            organizer_ids.add(lead_id)
+    for lead_id, approval in list(approvals.items()):
+        openlab = lead_id == OPENLAB_ID or approval['official'] == OPENLAB_URL
+        if lead_id not in leads:
+            del approvals[lead_id]
+        elif openlab and not (lead_id == OPENLAB_ID and approval == {'official': OPENLAB_URL}):
+            outcomes[lead_id] = ('held', 'CERN Openlab approval must match the exact lead ID and URL with no fallback.')
+            del approvals[lead_id]
+        elif not openlab and argv is None:
+            outcomes[lead_id] = ('held', f'No extractor configured; set {EXTRACTOR_ENV} to check this lead.')
+            del approvals[lead_id]
+    order, queue = verification_order(approvals, organizer_ids, previous)
+    not_due = [lead_id for lead_id in queue if lead_id not in order]
     confirmed = ('confirmed', 'Official source evidence confirmed; applicant eligibility is checked separately.')
     unsupported = ('held', 'Official evidence changed or unsupported; review the approved page.')
-    for lead_id in sorted(approvals, key=lambda lead_id: lead_id != OPENLAB_ID):
+    for lead_id in order:
         approval = approvals[lead_id]
-        if lead_id not in leads:
-            continue
         url = approval['official']
-        openlab = lead_id == OPENLAB_ID or url == OPENLAB_URL
-        if openlab and not (lead_id == OPENLAB_ID and approval == {'official': OPENLAB_URL}):
-            outcomes[lead_id] = ('held', 'CERN Openlab approval must match the exact lead ID and URL with no fallback.')
-            continue
-        if not openlab and argv is None:
-            outcomes[lead_id] = ('held', f'No extractor configured; set {EXTRACTOR_ENV} to check this lead.')
-            continue
+        openlab = lead_id == OPENLAB_ID
         lead_deadline = min(deadline, time.monotonic() + LEAD_SECONDS) if deadline is not None else None
         outcome = unsupported
         draft = record = None
         try:
             with time_limit(lead_deadline):
+                checked_at[lead_id] = clock().isoformat()
                 text = checked_fetch(fetch, url)
                 stamp = clock()
                 if openlab:
@@ -1055,14 +1081,30 @@ def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts
             if draft is not None:
                 drafts.append(draft)
             outcomes[lead_id] = confirmed if record is not None else outcome
-    path = directory / GENERATED_FILE
+    now = clock()
+    active = previous_records(previous, leads, approvals, ('opportunities',))
+    carried = {}
+    for lead_id in not_due:
+        outcomes[lead_id] = ('deferred', 'Outside the automatic verification limit; queued for another run.')
+        organizer = lead_id in organizer_ids
+        if lead_id in active and retain_active(active[lead_id], now, html_only=no_legacy_text or organizer,
+                                               drafts_only=generic_drafts_only, organizer=organizer):
+            carried[lead_id] = active[lead_id]
+    snapshots = previous_records(previous, leads, approvals, ('last_verified', 'opportunities'))
     write_private_json(path, {
-        'opportunities': records, 'drafts': drafts,
-        'last_verified': last_verified(path, unavailable, leads, approvals),
-        'outcomes': [{'id': lead_id, 'status': status, 'reason': reason}
+        'generated_at': now.isoformat(),
+        'opportunities': [*records, *carried.values()], 'drafts': drafts,
+        'last_verified': [record for key, record in snapshots.items()
+                          if key in unavailable or (key in not_due and key not in carried)],
+        'check_order': [*(key for key in queue if key not in checked_at), *checked_at],
+        'outcomes': [{'id': lead_id, 'status': status, 'reason': reason,
+                      **({'checked_at': checked_at[lead_id]} if lead_id in checked_at else {}),
+                      **({'retained': True} if lead_id in carried else {})}
                      for lead_id, (status, reason) in outcomes.items()],
     })
-    return {'verified': len(records), 'held': len(leads) - len(records)}
+    deferred = sum(status == 'deferred' for status, _ in outcomes.values())
+    return {'verified': len(records), 'held': len(leads) - len(records) - deferred,
+            **({'deferred': deferred} if deferred else {}), **({'retained': len(carried)} if carried else {})}
 
 
 def main(argv=None, *, deadline=None):
@@ -1075,7 +1117,10 @@ def main(argv=None, *, deadline=None):
     args = parser.parse_args(argv)
     try:
         fetch, clock = fetch_page, lambda: datetime.now(timezone.utc)
-        search = search_public if os.environ.get(SEARXNG_URL_ENV) else None
+        search = None
+        if not args.replay and SEARXNG_URL_ENV in os.environ:
+            search_endpoint()
+            search = search_public
         if args.replay:
             fixture = read_json(args.replay)
             if not isinstance(fixture, dict) or not isinstance(fixture.get('pages'), dict):

@@ -200,6 +200,28 @@ def _review_problem(record, domain, now, *, closed):
     return None
 
 
+def application_window_at(record, now):
+    """Return the effective window and exact cutoff for a saved record."""
+    deadline = _deadline(record)
+    deadline_timezone = record.get("deadline_timezone")
+    try:
+        tz = ZoneInfo(deadline_timezone) if deadline_timezone else timezone.utc
+    except (ValueError, TypeError, ZoneInfoNotFoundError) as exc:
+        raise ValueError("Invalid deadline timezone.") from exc
+    window = record.get("application_window") or "unknown"
+    cutoff = record.get('deadline_at')
+    if cutoff is not None:
+        try:
+            cutoff = datetime.fromisoformat(cutoff)
+            if cutoff.tzinfo is None or cutoff.astimezone(tz).date() != deadline:
+                raise ValueError('cutoff must be a timestamp on the local deadline date')
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Invalid deadline timestamp.") from exc
+    if (cutoff is not None and now >= cutoff) or (deadline is not None and deadline < now.astimezone(tz).date()):
+        window = "closed"
+    return window, cutoff
+
+
 def _classify(record, profile, experience, now, is_review):
     problem = _structure_problem(record)
     if problem:
@@ -208,23 +230,11 @@ def _classify(record, profile, experience, now, is_review):
         return INELIGIBLE, {"id": record["id"], "reason": "Not a paid placement."}
     if record["research"] is not True:
         return INELIGIBLE, {"id": record["id"], "reason": "Not a research placement."}
-    deadline = _deadline(record)
-    deadline_timezone = record.get("deadline_timezone")
     try:
-        tz = ZoneInfo(deadline_timezone) if deadline_timezone else timezone.utc
-    except (ValueError, TypeError, ZoneInfoNotFoundError):
-        return UNRESOLVED, {"id": record["id"], "reason": "Invalid deadline timezone."}
-    window = record.get("application_window") or "unknown"
-    cutoff = record.get('deadline_at')
-    if cutoff is not None:
-        try:
-            cutoff = datetime.fromisoformat(cutoff)
-            if cutoff.tzinfo is None or cutoff.astimezone(tz).date() != deadline:
-                raise ValueError('cutoff must be a timestamp on the local deadline date')
-        except (TypeError, ValueError, OverflowError):
-            return UNRESOLVED, {"id": record["id"], "reason": "Invalid deadline timestamp."}
-    if (cutoff is not None and now >= cutoff) or (deadline is not None and deadline < now.astimezone(tz).date()):
-        window = "closed"
+        window, _ = application_window_at(record, now)
+    except ValueError as exc:
+        return UNRESOLVED, {"id": record["id"], "reason": str(exc)}
+    deadline = _deadline(record)
     domain = record["official_domain"].lower()
     if is_review and (problem := _review_problem(record, domain, now, closed=window == "closed")):
         return UNRESOLVED, {"id": record["id"], "reason": problem}
@@ -282,7 +292,7 @@ def _classify(record, profile, experience, now, is_review):
         "application_url": record["application_url"],
         "intake": _intake_label(intake),
         "deadline": deadline.isoformat() if deadline else None,
-        "deadline_timezone": deadline_timezone,
+        "deadline_timezone": record.get("deadline_timezone"),
         "start_date": record.get("start_date"),
         "end_date": record.get("end_date"),
         **({"placement_schedule": schedule} if schedule else {}),

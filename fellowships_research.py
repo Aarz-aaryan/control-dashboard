@@ -59,12 +59,16 @@ def _search(endpoint, title, topic, http_open):
     return urls, bool(payload.get("unresponsive_engines"))
 
 
-def search_public(title, topic, *, http_open=None):
-    """Search for public terms only; return candidate URLs and degradation flag."""
+def search_endpoint():
     endpoint = os.environ.get(SEARXNG_URL_ENV, "")
     if not _http_url(endpoint) or "?" in endpoint or "#" in endpoint:
         raise ValueError(f"set {SEARXNG_URL_ENV} to the SearXNG search endpoint")
-    return _search(endpoint, title, topic, http_open or build_opener(NoRedirect()).open)
+    return endpoint
+
+
+def search_public(title, topic, *, http_open=None):
+    """Search for public terms only; return candidate URLs and degradation flag."""
+    return _search(search_endpoint(), title, topic, http_open or build_opener(NoRedirect()).open)
 
 
 def main(argv=None, *, http_open=None):
