@@ -47,7 +47,39 @@ function verifiedItems(items) {
         && Array.isArray(item.eligibility));
 }
 
-if (typeof module !== 'undefined') module.exports = {shortlistView};
+// Application status is operator-owned state that arrives beside the shortlist.
+// A record carries {status, source, updated_at}; an absent or broken record is
+// simply not recorded yet.
+const STATUS_CHOICES = [
+    {value: 'not_applied', label: 'Not applied'},
+    {value: 'applied', label: 'Applied'},
+    {value: 'heard_back', label: 'Heard back'}
+];
+
+function applicationView(record) {
+    const choice = STATUS_CHOICES.find(option => option.value === (record && record.status));
+    const source = record && typeof record.source === 'string' && record.source ? record.source : null;
+    const updatedAt = record && typeof record.updated_at === 'string' ? record.updated_at : null;
+    return {
+        status: choice ? choice.value : 'not_applied',
+        label: choice ? choice.label : 'Not applied',
+        recorded: Boolean(source),
+        manual: source === 'manual',
+        source,
+        updatedAt
+    };
+}
+
+function provenanceText(view) {
+    if (!view.recorded) return 'Not recorded yet.';
+    const day = view.updatedAt && view.updatedAt.length >= 10 ? view.updatedAt.slice(0, 10) : '';
+    const when = day ? ' on ' + day : '';
+    return view.manual ? 'Set manually' + when + '.' : 'Set from ' + view.source + when + '.';
+}
+
+if (typeof module !== 'undefined') {
+    module.exports = {applicationView, provenanceText, shortlistView};
+}
 
 if (typeof document !== 'undefined') {
     (() => {
@@ -59,6 +91,8 @@ if (typeof document !== 'undefined') {
         let data = null;
         let failed = false;
         let fetching = false;
+        let writing = false;
+        let writeError = null;
 
         const node = (tag, className, text) => {
             const element = document.createElement(tag);
@@ -74,6 +108,66 @@ if (typeof document !== 'undefined') {
                 .map(name => buckets[name] + ' ' + name)
                 .join(', ');
         };
+
+        const readToken = () => fetch('/api/token', {cache: 'no-store'})
+            .then(response => {
+                if (!response.ok) throw new Error('token ' + response.status);
+                return response.text();
+            })
+            .then(value => String(value).trim())
+            .then(value => {
+                if (!value) throw new Error('token empty');
+                return value;
+            });
+
+        function sendStatus(identifier, status) {
+            return readToken()
+                .then(value => fetch('/api/fellowships/status', {
+                    method: 'POST',
+                    cache: 'no-store',
+                    headers: {'Content-Type': 'application/json', 'X-Dashboard-Token': value},
+                    body: JSON.stringify({id: identifier, status})
+                }))
+                .then(response => {
+                    if (!response.ok) throw new Error('status ' + response.status);
+                    return response.json();
+                });
+        }
+
+        function mark(item, status) {
+            if (writing) return;
+            writing = true;
+            writeError = null;
+            sendStatus(item.id, status)
+                .then(() => {
+                    writing = false;
+                    load();
+                })
+                .catch(error => {
+                    writing = false;
+                    writeError = 'The status change was not saved (' + error.message + '). Try again.';
+                    render();
+                });
+        }
+
+        function statusControls(item) {
+            const view = applicationView(item.application);
+            const group = node('div', 'fellowship-application');
+            group.dataset.status = view.status;
+            group.appendChild(node('p', 'fellowship-application-state', view.label));
+            const choices = node('div', 'fellowship-choices');
+            STATUS_CHOICES.forEach(choice => {
+                const button = node('button', 'fellowship-choice', choice.label);
+                button.type = 'button';
+                button.dataset.status = choice.value;
+                if (choice.value === view.status) button.setAttribute('aria-pressed', 'true');
+                button.addEventListener('click', () => mark(item, choice.value));
+                choices.appendChild(button);
+            });
+            group.appendChild(choices);
+            group.appendChild(node('p', 'fellowship-provenance', provenanceText(view)));
+            return group;
+        }
 
         function card(item) {
             const article = node('article', 'fellowship-card');
@@ -105,6 +199,7 @@ if (typeof document !== 'undefined') {
             apply.href = item.application_url || '#';
             apply.rel = 'noopener noreferrer';
             article.appendChild(apply);
+            article.appendChild(statusControls(item));
             return article;
         }
 
@@ -127,10 +222,10 @@ if (typeof document !== 'undefined') {
                 return;
             }
             if (status) {
-                status.textContent = view.status === 'empty'
+                status.textContent = writeError || (view.status === 'empty'
                     ? view.message
-                    : view.open.length + ' confirmed now, ' + view.later.length + ' with a later intake.';
-                status.dataset.level = view.status === 'empty' ? 'warning' : 'healthy';
+                    : view.open.length + ' confirmed now, ' + view.later.length + ' with a later intake.');
+                status.dataset.level = writeError ? 'error' : (view.status === 'empty' ? 'warning' : 'healthy');
             }
             if (summary) {
                 const counts = meter(view.counts);
@@ -139,7 +234,7 @@ if (typeof document !== 'undefined') {
                         ? 'Counted: ' + counts + '. Closed, unresolved and ineligible rounds stay off this list.'
                         : 'Every listed requirement carries quoted official evidence.');
             }
-            setAlert(null, 'warning');
+            setAlert(writeError, writeError ? 'error' : 'warning');
             view.open.forEach(item => listOpen.appendChild(card(item)));
             view.later.forEach(item => listLater.appendChild(card(item)));
         }

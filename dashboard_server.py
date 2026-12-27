@@ -14,6 +14,7 @@ Serves:
   GET  /api/token             -> the shared write token (only reachable on the bound IP)
   GET  /api/missions/state    -> proxied to 127.0.0.1:8001 (read-only, no token)
   POST /api/missions/<action> -> proxied to 127.0.0.1:8001, requires X-Dashboard-Token
+  POST /api/fellowships/status -> set one application status, requires X-Dashboard-Token
 
 Usage:
   dashboard_server.py [--bind 100.100.35.6] [--port 8000] [--directory DIR]
@@ -93,6 +94,13 @@ class Handler(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self):
+        from fellowships_api import POST_PATHS as FELLOWSHIP_WRITES, serve_post as serve_fellowships_post
+
+        if self.path in FELLOWSHIP_WRITES:
+            if self.headers.get("X-Dashboard-Token", "") != WRITE_TOKEN:
+                self._json(403, b'{"ok": false, "error": "missing or bad X-Dashboard-Token"}')
+                return
+            return serve_fellowships_post(self, self.path)
         if not self.path.startswith(API_PREFIX):
             self.send_error(404, "Not found")
             return

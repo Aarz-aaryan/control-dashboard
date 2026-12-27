@@ -123,3 +123,44 @@
     color: var(--gold);
     text-decoration: none;
 }
+
+/* Application status: operator-owned state, kept apart from intake evidence. */
+#panel-fellowships .fellowship-application {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--gold);
+}
+
+#panel-fellowships .fellowship-application-state {
+    margin: 0 0 6px;
+    font-size: .8rem;
+    color: var(--text-main);
+}
+
+#panel-fellowships .fellowship-choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+#panel-fellowships .fellowship-choice {
+    padding: 6px 12px;
+    border: 1px solid var(--gold);
+    border-radius: 6px;
+    background: transparent;
+    font-size: .75rem;
+    color: var(--gold);
+    cursor: pointer;
+}
+
+#panel-fellowships .fellowship-choice[aria-pressed="true"] {
+    border-color: var(--sage);
+    background: rgba(106, 158, 143, .18);
+    color: var(--text-main);
+}
+
+#panel-fellowships .fellowship-provenance {
+    margin: 6px 0 0;
+    font-size: .7rem;
+    color: var(--text-muted);
+}

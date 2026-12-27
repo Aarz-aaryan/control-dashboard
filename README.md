@@ -257,20 +257,34 @@ experience fit only, so an eligible low score stays visible while unresolved,
 ineligible and closed rounds are counted but never listed. Summer 2027 is the
 priority bucket; later and rolling intakes stay visible in a second bucket.
 
-The private data directory holds two files and is never committed:
+The private data directory holds three files and is never committed:
 
 | File | Contents |
 |------|----------|
 | `source.json` | Operator capture of official pages: paid/research flags, intake, deadline, application link, quoted requirements. |
 | `profile.json` | Applicant citizenship, graduation year, availability and experience signals. |
+| `status.json` | Application status per opportunity id: `not_applied`, `applied` or `heard_back`, with its source and update time. |
+
+Each visible card carries three controls: Not applied, Applied and Heard back. A
+change writes `status.json` only, so a discovery refresh cannot overwrite it, and
+intake availability stays separate. Every status records its source: `manual`
+for a change made in the tab, and a named source later for a mail-driven update.
 
 Set `FELLOWSHIPS_DATA_DIR` in the private systemd EnvironmentFile. The default is
 `~/fellowships`. A missing directory reports unconfigured and unreadable JSON
 reports invalid; both fail closed instead of showing an empty healthy list. The
 route is `/api/fellowships/shortlist`, cached for 60 seconds.
 
-Tests: `python3 -m unittest tests.test_fellowships -v` and
-`node tests/test_fellowships.js`.
+Write one status with `POST /api/fellowships/status` and a body of
+`{"id": "<opportunity id>", "status": "applied"}`. The route requires the
+`X-Dashboard-Token` header, like the mission writes, and it drops the cached
+shortlist so the next read shows the change. An unknown id, an unknown status or
+body that is not JSON returns 400 and writes nothing. A broken `status.json`
+reports `status_error` and leaves the shortlist visible; a status write then
+refuses to run, so recorded history is never replaced by guesswork.
+
+Tests: `python3 -m unittest tests.test_fellowships tests.test_fellowships_status -v`
+and `node tests/test_fellowships.js`.
 
 Ticket #7 delivers this one source end to end. The weekly discovery pass, further
 sources and any web search are still to build (ticket #8). The fixture profile and

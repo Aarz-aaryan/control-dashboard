@@ -9,7 +9,7 @@ const vm = require('vm');
 const fs = require('fs');
 const path = require('path');
 
-const {shortlistView} = require('../js/fellowships.js');
+const {applicationView, provenanceText, shortlistView} = require('../js/fellowships.js');
 
 const NOW = Date.UTC(2026, 11, 26, 9, 0, 0);
 const DAY = 24 * 60 * 60 * 1000;
@@ -182,6 +182,7 @@ function fakeElement() {
         href: '',
         children: [],
         attributes: {},
+        listeners: {},
         replaceChildren() {
             this.children = [];
         },
@@ -191,6 +192,12 @@ function fakeElement() {
         },
         setAttribute(name, value) {
             this.attributes[name] = String(value);
+        },
+        addEventListener(type, handler) {
+            this.listeners[type] = (this.listeners[type] || []).concat([handler]);
+        },
+        click() {
+            (this.listeners.click || []).forEach(handler => handler({}));
         }
     };
 }
@@ -240,6 +247,22 @@ function textOf(element) {
     return [element.textContent, ...element.children.map(textOf)].filter(Boolean).join(' ');
 }
 
+function walk(element, visit) {
+    visit(element);
+    element.children.forEach(child => walk(child, visit));
+}
+
+function findStatusButton(element, status) {
+    let found = null;
+    walk(element, candidate => {
+        const listeners = candidate.listeners || {};
+        if (!found && candidate.dataset && candidate.dataset.status === status && listeners.click) {
+            found = candidate;
+        }
+    });
+    return found;
+}
+
 function testPanelRendersConfirmedEntries() {
     const {elements, alerts} = runPanel(async () => ({ok: true, json: async () => okPayload}));
     return settle().then(() => {
@@ -276,15 +299,115 @@ function testPanelReportsAnUnavailableSource() {
     });
 }
 
+function testApplicationViewDefaultsToNotApplied() {
+    const view = applicationView(undefined);
+    assert.strictEqual(view.status, 'not_applied');
+    assert.strictEqual(view.label, 'Not applied');
+    assert.strictEqual(view.recorded, false);
+    assert.strictEqual(view.manual, false);
+    assert.strictEqual(provenanceText(view), 'Not recorded yet.');
+    assert.strictEqual(applicationView({status: 'maybe'}).status, 'not_applied');
+    console.log('ok: an entry with no recorded status reads as not applied');
+}
+
+function testApplicationViewReportsManualProvenance() {
+    const view = applicationView({
+        status: 'heard_back',
+        source: 'manual',
+        updated_at: '2026-12-27T10:00:00+00:00'
+    });
+    assert.strictEqual(view.label, 'Heard back');
+    assert.strictEqual(view.manual, true);
+    assert.strictEqual(view.recorded, true);
+    assert.strictEqual(provenanceText(view), 'Set manually on 2026-12-27.');
+    const automated = applicationView({
+        status: 'applied',
+        source: 'email',
+        updated_at: '2026-12-28T08:30:00+00:00'
+    });
+    assert.strictEqual(automated.manual, false);
+    assert.strictEqual(provenanceText(automated), 'Set from email on 2026-12-28.');
+    console.log('ok: status provenance names who recorded the change');
+}
+
+function testPanelMarksAnApplicationApplied() {
+    const posts = [];
+    let served = clone(okPayload);
+    const {elements} = runPanel((url, options) => {
+        const settings = options || {};
+        if (url === '/api/token') {
+            return Promise.resolve({ok: true, text: async () => 'test-token'});
+        }
+        if (settings.method === 'POST') {
+            posts.push({body: JSON.parse(settings.body), headers: settings.headers});
+            served = clone(okPayload);
+            served.open[0].application = {
+                status: 'applied',
+                source: 'manual',
+                updated_at: '2026-12-27T10:00:00+00:00'
+            };
+            return Promise.resolve({ok: true, json: async () => ({ok: true})});
+        }
+        return Promise.resolve({ok: true, json: async () => served});
+    });
+    return settle().then(() => {
+        assert.match(textOf(elements['fellowships-open'].children[0]), /Not recorded yet/);
+        const button = findStatusButton(elements['fellowships-open'].children[0], 'applied');
+        assert.ok(button, 'each card offers an applied control');
+        button.click();
+        return settle();
+    }).then(() => {
+        assert.strictEqual(posts.length, 1, 'one click sends one write');
+        assert.deepStrictEqual(posts[0].body, {id: 'summer-2027-uk-lab', status: 'applied'});
+        assert.strictEqual(posts[0].headers['X-Dashboard-Token'], 'test-token');
+        assert.match(textOf(elements['fellowships-open'].children[0]), /Set manually on 2026-12-27/);
+        assert.strictEqual(elements['fellowships-open'].children.length, 2, 'the reload keeps the list');
+        console.log('ok: a marked application shows its manual provenance after the reload');
+    });
+}
+
+function testPanelReportsAFailedStatusWrite() {
+    let posts = 0;
+    const {elements, alerts} = runPanel((url, options) => {
+        const settings = options || {};
+        if (url === '/api/token') {
+            return Promise.resolve({ok: true, text: async () => 'test-token'});
+        }
+        if (settings.method === 'POST') {
+            posts += 1;
+            return Promise.resolve({ok: false, status: 500, json: async () => ({ok: false})});
+        }
+        return Promise.resolve({ok: true, json: async () => clone(okPayload)});
+    });
+    return settle().then(() => {
+        findStatusButton(elements['fellowships-open'].children[0], 'heard_back').click();
+        return settle();
+    }).then(() => {
+        assert.strictEqual(posts, 1);
+        assert.strictEqual(elements['fellowships-open'].children.length, 2, 'a failed write keeps the list');
+        assert.match(elements['fellowships-status'].textContent, /status/i);
+        assert.match(elements['fellowships-status'].textContent, /not saved/i);
+        assert.strictEqual(elements['fellowships-status'].dataset.level, 'error');
+        const raised = alerts.filter(call => call[2]);
+        assert.strictEqual(raised.length, 1, 'a failed write must raise a tab alert');
+        assert.strictEqual(raised[0][3], 'error');
+        console.log('ok: a failed status write is reported and the shortlist stays');
+    });
+}
+
 testOkViewKeepsBothBuckets();
 testFailClosed();
 testStaleCaptureFailsClosed();
 testBrokenEntryIsDropped();
 testEmptyPayload();
+testApplicationViewDefaultsToNotApplied();
+testApplicationViewReportsManualProvenance();
 
 Promise.resolve()
     .then(testPanelRendersConfirmedEntries)
     .then(testPanelReportsAnUnavailableSource)
+    .then(testPanelMarksAnApplicationApplied)
+    .then(testPanelReportsAFailedStatusWrite)
     .then(() => console.log('all fellowships view tests passed'))
     .catch(error => {
         console.error(error);
