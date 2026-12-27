@@ -928,6 +928,17 @@ class WeeklyVerification(unittest.TestCase):
                     self.assertEqual(verify_main(['--data-dir', str(self.directory)]), 2)
                 self.assertEqual(path.read_bytes(), before)
 
+    def test_corrupt_generated_evidence_stops_verification_without_overwriting_it(self):
+        path = self.directory / 'generated-evidence.json'
+        for contents in (b'{"opportunities": [', b'[]', b'{"opportunities": {}}'):
+            with self.subTest(contents=contents):
+                path.write_bytes(contents)
+                result = self.run_weekly()
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('generated-evidence.json', result.stderr)
+                self.assertIn('unchanged', result.stderr)
+                self.assertEqual(path.read_bytes(), contents)
+
     def test_invalid_live_search_config_is_fatal_before_replacing_evidence(self):
         self.assertEqual(self.run_weekly().returncode, 0)
         path = self.directory / 'generated-evidence.json'

@@ -910,6 +910,25 @@ def read_optional_json(path, default):
         return default
 
 
+class InvalidGeneratedEvidence(ValueError):
+    """The previous generated evidence cannot be read safely."""
+
+
+def load_generated_evidence(path):
+    try:
+        previous = read_optional_json(path, {'opportunities': []})
+    except (OSError, ValueError, RecursionError) as exc:
+        raise InvalidGeneratedEvidence from exc
+    if not isinstance(previous, dict) or not isinstance(previous.get('opportunities'), list):
+        raise InvalidGeneratedEvidence
+    for key, item_type in (('opportunities', dict), ('last_verified', dict),
+                           ('drafts', dict), ('outcomes', dict), ('check_order', str)):
+        items = previous.get(key, [])
+        if not isinstance(items, list) or not all(isinstance(item, item_type) for item in items):
+            raise InvalidGeneratedEvidence
+    return previous
+
+
 def organizer_scopes(directory):
     entries = read_optional_json(directory / ORGANIZER_ALLOWLIST, [])
     if not isinstance(entries, list) or len(entries) > LEAD_LIMIT:
@@ -1002,12 +1021,7 @@ def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts
             raise ValueError('duplicate discovery lead ID')
         leads[lead['id']] = lead
     path = directory / GENERATED_FILE
-    try:
-        previous = read_optional_json(path, {})
-    except (ValueError, RecursionError):
-        previous = {}
-    if not isinstance(previous, dict):
-        previous = {}
+    previous = load_generated_evidence(path)
     records, drafts = [], []
     unavailable = set()
     checked_at = {}
@@ -1142,6 +1156,10 @@ def main(argv=None, *, deadline=None):
         summary = run(_data_dir(args.data_dir), fetch, search, clock,
                       no_legacy_text=args.no_legacy_text, generic_drafts_only=args.generic_drafts_only,
                       deadline=deadline)
+    except InvalidGeneratedEvidence:
+        print(f'verification failed; {GENERATED_FILE} is unreadable or invalid and was left unchanged.',
+              file=sys.stderr)
+        return 2
     except (OSError, ValueError, HTTPException, subprocess.SubprocessError, KeyError, TypeError, RecursionError):
         print('verification failed; generated evidence unchanged. '
               'Check approvals, organizer allowlist, saved leads, pages, and extractor.', file=sys.stderr)
