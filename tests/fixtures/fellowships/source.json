@@ -1,0 +1,388 @@
+{
+  "name": "Official fellowship pages — operator capture",
+  "captured_at": "2026-12-20T10:00:00Z",
+  "_note": "Synthetic fixture. Every host is reserved for documentation (RFC 2606 example.org).",
+  "opportunities": [
+    {
+      "id": "summer-2027-uk-lab",
+      "title": "Summer Research Fellowship 2027",
+      "organisation": "Example Institute of Research",
+      "official_domain": "example.org",
+      "official_url": "https://research.example.org/fellowships/summer-2027",
+      "application_url": "https://apply.research.example.org/summer-2027",
+      "paid": true,
+      "research": true,
+      "intake": {
+        "season": "summer",
+        "year": 2027
+      },
+      "deadline": "2027-01-15",
+      "paid_evidence": {
+        "source_url": "https://research.example.org/fellowships/summer-2027",
+        "quote": "Fellows receive a stipend for the ten-week placement.",
+        "retrieved_at": "2026-12-20"
+      },
+      "requirements": [
+        {
+          "label": "Citizen of the UK or Ireland",
+          "field": "citizenship",
+          "check": "in",
+          "values": [
+            "UK",
+            "IE"
+          ],
+          "evidence": {
+            "source_url": "https://research.example.org/fellowships/eligibility",
+            "quote": "Applicants must be citizens of the UK or Ireland.",
+            "retrieved_at": "2026-12-20"
+          }
+        },
+        {
+          "label": "Graduating in 2027 or earlier",
+          "field": "graduation_year",
+          "check": "max",
+          "value": 2027,
+          "evidence": {
+            "source_url": "https://research.example.org/fellowships/eligibility",
+            "quote": "Applicants must graduate by 2027.",
+            "retrieved_at": "2026-12-20"
+          }
+        }
+      ],
+      "experience_signals": [
+        "python",
+        "statistics",
+        "lab_research"
+      ]
+    },
+    {
+      "id": "summer-2027-eu-institute",
+      "title": "Undergraduate Research Studentship",
+      "organisation": "Example European Institute",
+      "official_domain": "example.org",
+      "official_url": "https://europe.example.org/studentships/2027",
+      "application_url": "https://europe.example.org/studentships/2027/apply",
+      "paid": true,
+      "research": true,
+      "intake": {
+        "season": "summer",
+        "year": 2027
+      },
+      "deadline": "2027-02-28",
+      "paid_evidence": {
+        "source_url": "https://europe.example.org/studentships/2027",
+        "quote": "The studentship carries a monthly allowance.",
+        "retrieved_at": "2026-12-20"
+      },
+      "requirements": [
+        {
+          "label": "Citizen of the UK, Ireland or Germany",
+          "field": "citizenship",
+          "check": "in",
+          "values": [
+            "UK",
+            "IE",
+            "DE"
+          ],
+          "evidence": {
+            "source_url": "https://europe.example.org/studentships/eligibility",
+            "quote": "Open to citizens of the UK, Ireland and Germany.",
+            "retrieved_at": "2026-12-20"
+          }
+        },
+        {
+          "label": "Graduating in 2028 or earlier",
+          "field": "graduation_year",
+          "check": "max",
+          "value": 2028,
+          "evidence": {
+            "source_url": "https://europe.example.org/studentships/eligibility",
+            "quote": "Applicants must graduate by 2028.",
+            "retrieved_at": "2026-12-20"
+          }
+        }
+      ],
+      "experience_signals": [
+        "python",
+        "publication",
+        "mathematics"
+      ]
+    },
+    {
+      "id": "autumn-2027-institute",
+      "title": "Autumn Laboratory Placement",
+      "organisation": "Example Institute of Technology",
+      "official_domain": "example.org",
+      "official_url": "https://tech.example.org/placements/autumn-2027",
+      "application_url": "https://tech.example.org/placements/autumn-2027/apply",
+      "paid": true,
+      "research": true,
+      "intake": {
+        "season": "autumn",
+        "year": 2027
+      },
+      "deadline": "2027-05-01",
+      "paid_evidence": {
+        "source_url": "https://tech.example.org/placements/autumn-2027",
+        "quote": "The placement is paid at the host laboratory rate.",
+        "retrieved_at": "2026-12-20"
+      },
+      "requirements": [
+        {
+          "label": "Citizen of the UK or Ireland",
+          "field": "citizenship",
+          "check": "in",
+          "values": [
+            "UK",
+            "IE"
+          ],
+          "evidence": {
+            "source_url": "https://tech.example.org/placements/eligibility",
+            "quote": "Applicants must be citizens of the UK or Ireland.",
+            "retrieved_at": "2026-12-20"
+          }
+        }
+      ],
+      "experience_signals": [
+        "python",
+        "statistics"
+      ]
+    },
+    {
+      "id": "rolling-2028-programme",
+      "title": "Rolling Research Programme",
+      "organisation": "Example Science Trust",
+      "official_domain": "example.org",
+      "official_url": "https://science.example.org/rolling",
+      "application_url": "https://science.example.org/rolling/apply",
+      "paid": true,
+      "research": true,
+      "intake": {
+        "rolling": true
+      },
+      "deadline": null,
+      "paid_evidence": {
+        "source_url": "https://science.example.org/rolling",
+        "quote": "All placements are stipend-supported.",
+        "retrieved_at": "2026-12-20"
+      },
+      "requirements": [
+        {
+          "label": "Graduating in 2028 or earlier",
+          "field": "graduation_year",
+          "check": "max",
+          "value": 2028,
+          "evidence": {
+            "source_url": "https://science.example.org/rolling/eligibility",
+            "quote": "Applicants must graduate by 2028.",
+            "retrieved_at": "2026-12-20"
+          }
+        }
+      ],
+      "experience_signals": [
+        "python",
+        "statistics",
+        "lab_research",
+        "publication"
+      ]
+    },
+    {
+      "id": "unpaid-internship",
+      "title": "Unpaid Research Internship",
+      "organisation": "Example Voluntary Body",
+      "official_domain": "example.org",
+      "official_url": "https://volunteer.example.org/internship",
+      "application_url": "https://volunteer.example.org/internship/apply",
+      "paid": false,
+      "research": true,
+      "intake": {
+        "season": "summer",
+        "year": 2027
+      },
+      "deadline": "2027-03-01",
+      "requirements": [
+        {
+          "label": "Citizen of the UK or Ireland",
+          "field": "citizenship",
+          "check": "in",
+          "values": [
+            "UK",
+            "IE"
+          ],
+          "evidence": {
+            "source_url": "https://volunteer.example.org/internship/eligibility",
+            "quote": "Applicants must be citizens of the UK or Ireland.",
+            "retrieved_at": "2026-12-20"
+          }
+        }
+      ],
+      "experience_signals": [
+        "python"
+      ]
+    },
+    {
+      "id": "non-research-placement",
+      "title": "Paid Operations Placement",
+      "organisation": "Example Operations Group",
+      "official_domain": "example.org",
+      "official_url": "https://ops.example.org/placement",
+      "application_url": "https://ops.example.org/placement/apply",
+      "paid": true,
+      "research": false,
+      "intake": {
+        "season": "summer",
+        "year": 2027
+      },
+      "deadline": "2027-04-01",
+      "requirements": [
+        {
+          "label": "Citizen of the UK or Ireland",
+          "field": "citizenship",
+          "check": "in",
+          "values": [
+            "UK",
+            "IE"
+          ],
+          "evidence": {
+            "source_url": "https://ops.example.org/placement/eligibility",
+            "quote": "Applicants must be citizens of the UK or Ireland.",
+            "retrieved_at": "2026-12-20"
+          }
+        }
+      ],
+      "experience_signals": [
+        "python"
+      ]
+    },
+    {
+      "id": "unresolved-evidence-gap",
+      "title": "Summer Fellowship With Unquoted Requirement",
+      "organisation": "Example Unclear Institute",
+      "official_domain": "example.org",
+      "official_url": "https://unclear.example.org/summer",
+      "application_url": "https://unclear.example.org/summer/apply",
+      "paid": true,
+      "research": true,
+      "intake": {
+        "season": "summer",
+        "year": 2027
+      },
+      "deadline": "2027-01-20",
+      "paid_evidence": {
+        "source_url": "https://unclear.example.org/summer",
+        "quote": "Fellows receive a stipend.",
+        "retrieved_at": "2026-12-20"
+      },
+      "requirements": [
+        {
+          "label": "Citizen of the UK or Ireland",
+          "field": "citizenship",
+          "check": "in",
+          "values": [
+            "UK",
+            "IE"
+          ],
+          "evidence": {
+            "source_url": "http://unclear.example.org/summer/eligibility",
+            "quote": "Applicants must be citizens of the UK or Ireland.",
+            "retrieved_at": "2026-12-20"
+          }
+        }
+      ],
+      "experience_signals": [
+        "python"
+      ]
+    },
+    {
+      "id": "ineligible-citizenship",
+      "title": "Summer Fellowship For German Citizens",
+      "organisation": "Example German Institute",
+      "official_domain": "example.org",
+      "official_url": "https://german.example.org/summer",
+      "application_url": "https://german.example.org/summer/apply",
+      "paid": true,
+      "research": true,
+      "intake": {
+        "season": "summer",
+        "year": 2027
+      },
+      "deadline": "2027-01-25",
+      "paid_evidence": {
+        "source_url": "https://german.example.org/summer",
+        "quote": "Fellows receive a stipend.",
+        "retrieved_at": "2026-12-20"
+      },
+      "requirements": [
+        {
+          "label": "Citizen of Germany",
+          "field": "citizenship",
+          "check": "in",
+          "values": [
+            "DE"
+          ],
+          "evidence": {
+            "source_url": "https://german.example.org/summer/eligibility",
+            "quote": "Applicants must be citizens of Germany.",
+            "retrieved_at": "2026-12-20"
+          }
+        }
+      ],
+      "experience_signals": [
+        "python",
+        "statistics"
+      ]
+    },
+    {
+      "id": "closed-round-2026",
+      "title": "Summer Research Fellowship 2026",
+      "organisation": "Example Institute of Research",
+      "official_domain": "example.org",
+      "official_url": "https://research.example.org/fellowships/summer-2026",
+      "application_url": "https://apply.research.example.org/summer-2026",
+      "paid": true,
+      "research": true,
+      "intake": {
+        "season": "summer",
+        "year": 2026
+      },
+      "deadline": "2026-09-01",
+      "paid_evidence": {
+        "source_url": "https://research.example.org/fellowships/summer-2026",
+        "quote": "Fellows receive a stipend for the ten-week placement.",
+        "retrieved_at": "2026-12-20"
+      },
+      "requirements": [
+        {
+          "label": "Citizen of the UK or Ireland",
+          "field": "citizenship",
+          "check": "in",
+          "values": [
+            "UK",
+            "IE"
+          ],
+          "evidence": {
+            "source_url": "https://research.example.org/fellowships/eligibility",
+            "quote": "Applicants must be citizens of the UK or Ireland.",
+            "retrieved_at": "2026-12-20"
+          }
+        },
+        {
+          "label": "Graduating in 2027 or earlier",
+          "field": "graduation_year",
+          "check": "max",
+          "value": 2027,
+          "evidence": {
+            "source_url": "https://research.example.org/fellowships/eligibility",
+            "quote": "Applicants must graduate by 2027.",
+            "retrieved_at": "2026-12-20"
+          }
+        }
+      ],
+      "experience_signals": [
+        "python",
+        "statistics",
+        "lab_research"
+      ]
+    }
+  ]
+}

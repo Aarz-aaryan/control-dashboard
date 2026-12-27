@@ -72,6 +72,17 @@
             <span class="tab-label">Motorcycle</span>
             <span class="tab-error-badge" id="tab-error-motorcycle"></span>
         </div>
+        <div class="tab-item" data-tab="fellowships" onclick="switchTab('fellowships')">
+            <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="8.5" r="5"></circle>
+              <line x1="9" y1="13" x2="9" y2="21"></line>
+              <line x1="15" y1="13" x2="15" y2="21"></line>
+              <line x1="9" y1="21" x2="12" y2="18"></line>
+              <line x1="15" y1="21" x2="12" y2="18"></line>
+            </svg>
+            <span class="tab-label">Fellowships</span>
+            <span class="tab-error-badge" id="tab-error-fellowships"></span>
+        </div>
     </div>
     <div class="sidebar-footer">
         <div class="dashboard-uptime" id="dashboard-uptime" title="Dashboard uptime">⏱ --</div>
@@ -525,6 +536,28 @@
             </div>
         </div>
     </div>
+    <!-- 6. FELLOWSHIPS TAB -->
+    <div class="panel" id="panel-fellowships">
+        <h2 class="panel-title">Fellowships</h2>
+        <p class="fellowship-lede">Paid research placements with quoted eligibility evidence. The 1-10 score explains experience fit only. It does not hide eligible entries.</p>
+        <p class="fellowship-status" id="fellowships-status" role="status" data-level="warning">Loading the verified shortlist…</p>
+        <p class="fellowship-summary" id="fellowships-summary"></p>
+        <details id="fellowships-verification" hidden>
+            <summary>Official verification progress</summary>
+            <p class="fellowship-meta" id="fellowships-verification-run"></p>
+            <ul id="fellowships-verification-outcomes"></ul>
+        </details>
+        <section aria-labelledby="fellowships-review-heading">
+            <h3 class="fellowship-heading" id="fellowships-review-heading">Needs review</h3>
+            <div class="fellowship-list" id="fellowships-review" aria-live="polite"></div>
+        </section>
+        <h3 class="fellowship-heading">Next summer — priority intake</h3>
+        <div class="fellowship-list" id="fellowships-open"></div>
+        <h3 class="fellowship-heading">Other and rolling intakes</h3>
+        <div class="fellowship-list" id="fellowships-later"></div>
+        <h3>Tracked closed intakes</h3>
+        <div class="fellowship-list" id="fellowships-closed"></div>
+    </div>
 </div> <!-- close content-panels -->
 
 <div class="refresh" id="refreshRing">
@@ -550,5 +583,7 @@
 <script src="js/stats.js"></script>
 <link rel="stylesheet" href="css/backup-health.css">
 <script src="js/backup-health.js?v=20261115"></script>
+<link rel="stylesheet" href="css/fellowships.css?v=20261227">
+<script src="js/fellowships.js?v=20261227-verification-progress"></script>
 </body>
 </html>

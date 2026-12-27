@@ -20,6 +20,7 @@ server binds the Tailscale IP, not `0.0.0.0`).
 | **Stats** | `health.json`, `agents.json`, `missions.json` | Local + r-server system health, cron job health panel, activity totals (turns + runs + sessions, not unique users or conversations). |
 | **Missions** | `repos.json` + `missions_state.json` | GitHub repo grid; toggle / promote / demote / priority / create / remove. |
 | **r-server** | `r_server_info.json`, `backup_health.json` | Homepage, structured uptime/RAM/all-drive capacity, Docker status, and backup health at the bottom. |
+| **Fellowships** | `/api/fellowships/shortlist` | Paid research placements with quoted official eligibility evidence, intake, deadline and application link. Summer 2027 first, later intakes still visible. |
 
 ---
 
@@ -247,6 +248,161 @@ A complete database/application restore is still explicitly marked untested.
 Tests: `python3 -m unittest tests.test_backup_health -v` and
 `node tests/test_backup_health.js`.
 
+## Fellowships shortlist
+
+The Fellowships tab shows verified paid research placements. The next summer intake (Summer 2027 initially) comes first. Other and rolling intakes remain visible. The 1–10 score measures experience fit only. A confirmed date conflict does not hide an eligible intake, but it removes the apply action.
+
+See [Fellowships discovery and review](docs/fellowships-discovery.md) for the weekly command, private files, and targeted eligibility search procedure.
+
+The private data directory is never committed. The shortlist and status controls use these files:
+
+| File | Contents |
+|------|----------|
+| `source.json` | Operator capture of official pages: paid/research flags, intake, deadline, application link, quoted requirements. |
+| `profile.json` | Applicant citizenship, graduation year, availability and experience signals. |
+| `reviewed.json` | Operator-reviewed intake records. Take precedence over generated evidence. |
+| `verification-approvals.json` | Exact public page URLs approved per discovery lead for optional weekly verification. |
+| `generated-evidence.json` | Private evidence from the weekly verifier. The shortlist compares it with the local profile. |
+| `status.json` | Application status per opportunity id: `not_applied`, `applied` or `heard_back`, with its source and update time. A matched email also keeps its message id, link and arrival time. |
+
+Each visible card carries three controls: Not applied, Applied and Heard back. A
+change writes `status.json` only, so a discovery refresh cannot overwrite it, and
+intake availability stays separate. Every status records its source: `manual`
+for a change made in the tab, and `email` for a matched receipt.
+
+Set `FELLOWSHIPS_DATA_DIR` in the private systemd EnvironmentFile. The default is
+`~/fellowships`. Missing required files report unconfigured. Invalid shortlist
+input fails closed. If only `reviewed.json` is unreadable and operator records
+are available, the shortlist shows those records with a warning. The route is
+`/api/fellowships/shortlist`, cached for up to 60 seconds. The cache ends early at an exact cutoff or review expiry. The tab also shows each lead's last verification result.
+
+Write one status with `POST /api/fellowships/status` and a body of
+`{"id": "<opportunity id>", "status": "applied"}`. The route requires the
+`X-Dashboard-Token` header, like the mission writes, and it drops the cached
+shortlist so the next read shows the change. An unknown id, an unknown status or
+body that is not JSON returns 400 and writes nothing. A broken `status.json`
+reports `status_error` and leaves the shortlist visible; a status write then
+refuses to run, so recorded history is never replaced by guesswork.
+
+### Email receipts
+
+`fellowships_mail.py` reads a mailbox through a read-only adapter that the caller
+injects. The intake asks only for messages, so a poll cannot send, move, label or
+delete mail. The `run_intake(adapter, now=...)` call returns one result per new
+message with the outcome `applied`, `preserved`, `ambiguous`, `unmatched`,
+`ignored`, `replied` or `skipped`, so an operator can see what changed.
+
+Four rules decide a status change:
+
+1. Read only messages that arrive after the last check. The checkpoint `mail.json`
+   holds the last arrival time and the ids already handled, so a repeat poll, a
+   restart or a redelivered message changes nothing twice.
+2. Mark an explicit receipt Applied. Mark a substantive reply Heard back.
+   Show a supported outcome only when local processing identifies one.
+3. Require the sender domain to name one visible opportunity. An exact host match
+   wins; a shared parent domain that covers several intakes stays `ambiguous` for
+   review and writes nothing.
+4. Never overwrite a manual correction. A receipt against a `manual` entry reports
+   `preserved` and leaves the operator value in place.
+
+A matched receipt shows its link on the card. Only an `https` link is offered, and
+the anchor opens with `rel="noopener noreferrer"`. A broken `mail.json` raises and
+is left untouched, like a broken `status.json`.
+
+### Needs review
+
+The Fellowships tab holds relevant emails with uncertain matches or unclear
+application content. The review list keeps candidate intakes and message links,
+not email text. Select an intake and link the email, or dismiss the item.
+Linking changes status only for a locally identified receipt or substantive reply.
+Dismissal never changes status. The tab uses the token-protected
+`POST /api/fellowships/review` with `{ "id": "<message id>", "action": "dismiss" }`
+or `{ "id": "<message id>", "action": "link", "opportunity": "<intake id>" }`.
+
+The link is built from the Proton conversation id alone, under
+`https://mail.proton.me/u/0/all-mail/`. The local Career Ops tooling holds no Proton
+link route to compare against, so no live check of that route was performed.
+
+### The Proton adapter
+
+`fellowships_mail_proton.py` wraps one Proton label with the installed ProtonLite
+client and exposes only a list call and a read call. A scan is new-only: the first
+run records the newest arrival as an anchor and reads nothing, so mail that waited
+before the intake started is `skipped` and never moves a status. An empty label has
+no arrival to anchor, so that run records the whole UTC second of the poll as a
+start watermark, and a message that arrives in or after that second is read on the
+next run. A start watermark never rounds up to the next second. A message that
+arrived in the same second as the cursor comes back again, so a second arrival in
+that second cannot be lost; the checkpoint drops the one it already handled.
+
+The scan stops instead of guessing. A repeated page, the page cap, a message time
+that is not a whole epoch second, or a read or decrypt failure raises `ScanError`.
+The intake then leaves `mail.json` and every status untouched.
+
+Run one check:
+
+1. Open a Proton session once with ProtonLite, outside this repository.
+2. Run the command once with `--data-dir <folder>`. The first run reports
+   `"seeded": true` and changes no status.
+3. Run the same command again to read only new mail.
+
+ProtonLite lives in its own uv tool environment. A run must use that interpreter;
+`uv tool dir` prints the folder that holds it:
+
+```
+"$(uv tool dir)/protonlite/bin/python" -m fellowships_mail_proton \
+  --data-dir "$HOME/fellowships" --label inbox
+```
+
+The command prints one JSON document with `seeded`, `checked_at`, `cursor` and
+`results`. Exit code 0 means the check finished. Exit code 1 writes one line to
+stderr and leaves the checkpoint as it was. `--session` selects a ProtonLite
+session file; the default is ProtonLite's own. `FELLOWSHIPS_PROTON_SESSION` and
+`FELLOWSHIPS_PROTON_LABEL` set the same values from the environment. Credentials
+stay inside ProtonLite; nothing here reads or stores them.
+
+Classification runs locally by default. To opt in to Mistral, set
+`MISTRAL_API_KEY` in the poll process environment and add `--mistral-fallback`.
+Only relevant unclear messages reach Mistral. The request sends the redacted
+subject and body, not sender metadata, message links, or candidate intakes.
+Pattern-based redaction is not anonymization. Leave the option off if the
+mail must stay local. A suggestion cannot set an intake or status. If the
+provider fails, the message stays in Needs review.
+
+**Scheduling is not enabled.** This repository holds no timer and no cron entry.
+An operator adds one line on the host that owns the session, for a check every
+hour:
+
+```
+17 * * * * cd /path/to/dashboard && /home/you/.local/share/uv/tools/protonlite/bin/python -m fellowships_mail_proton --data-dir /home/you/fellowships >> /home/you/fellowships/mail.log 2>&1
+```
+
+A systemd timer works the same way: one `Type=oneshot` service with that command,
+and one timer with `OnCalendar=hourly`. Serialize the runs, because two scans can
+read the same message before either writes the checkpoint.
+
+**Find past emails** is off by default. To configure it:
+
+1. Run `dashboard_server.py` with the interpreter that has ProtonLite installed.
+2. Set `FELLOWSHIPS_PROTON_SESSION` in the dashboard service environment to the private session path.
+3. Set `FELLOWSHIPS_PROTON_LABEL` if the dashboard must use a label other than `inbox`.
+4. Set `mail_history_subject` on the intake record in private `source.json`.
+
+Use a distinctive subject phrase that identifies the intake, not only the program or year.
+Use the same mailbox for history and polling because they share message deduplication.
+The dashboard sends only the selected intake ID to the token-protected `POST /api/fellowships/history`.
+The search reads only the configured label and requires the phrase in the subject.
+It does not advance the poll cursor, change the mailbox, or call Mistral.
+A subject match does not bypass sender checks or resolve ambiguous mail.
+
+Before you schedule it, run one check against the real session and read the JSON.
+The tests prove the adapter with a fake mailbox only.
+
+Tests: `python3 -m unittest tests.test_fellowships tests.test_fellowships_status tests.test_fellowships_mail tests.test_fellowships_mail_proton tests.test_fellowships_review tests.test_fellowships_classify -v`
+and `node tests/test_fellowships.js`.
+
+The fixture profile and source are synthetic and use only RFC 2606 documentation hosts.
+
 ## Dashboard health safeguards
 
 Sidebar indicators aggregate independent checks per tab: red for reported failures,
@@ -254,7 +410,8 @@ amber for warnings/unverified data, hidden when healthy. Hover for the reasons.
 Stats covers services, host resources and job results; Crypto covers mining,
 USDT valuation, climate and GPU telemetry; r-server covers metrics/storage,
 Docker, Homepage reachability and backup protection. Missions covers repo/state
-fetch failures and the 26-hour sync limit. Motorcycle only warns if its index
+fetch failures and the 26-hour sync limit. Fellowships covers a missing, invalid
+or stale source capture. Motorcycle only warns if its index
 fails to load. One recovering source never clears another source's active issue.
 
 - Missing, invalid, future-dated or expired collector timestamps cannot show
