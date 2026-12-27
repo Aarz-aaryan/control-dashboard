@@ -93,7 +93,7 @@ class PageBlocks(HTMLParser):
     """Collect bounded text blocks from a single HTML main landmark."""
 
     headings = frozenset(f'h{level}' for level in range(1, 7))
-    typed = headings | {'a'}
+    typed = headings | {'a', 'p', 'li'}
     boundaries = headings | {'p', 'li', 'dt', 'dd', 'td', 'th', 'div', 'section', 'article', 'br', 'a'}
     excluded = {'script', 'style', 'template', 'noscript', 'svg', 'iframe', 'nav', 'footer', 'aside'}
     void = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param',
@@ -334,6 +334,114 @@ def openlab_candidate(lead, text, stamp):
     }
 
 
+HTML_SECTIONS = {
+    'about the program': 'overview', 'about the programme': 'overview', 'overview': 'overview',
+    'research work': 'overview', 'funding': 'overview',
+    'eligibility': 'eligibility', 'eligibility criteria': 'eligibility',
+    'qualifications': 'eligibility', 'who can apply': 'eligibility', 'who can apply?': 'eligibility',
+    'applications': 'applications', 'how to apply': 'applications',
+}
+HTML_FIT = {
+    'Analyze research data.': 'research data analysis',
+    'Conduct laboratory experiments.': 'laboratory experiments',
+    'Develop research software.': 'research software development',
+}
+
+
+def html_requirement(line):
+    if rule := requirement(line):
+        return rule
+    if match := re.fullmatch(r'Applicants must be citizens of ([A-Z]{2}(?: (?:or )?[A-Z]{2}|, [A-Z]{2})*)\.', line):
+        return {'label': line, 'field': 'citizenship', 'check': 'in', 'values': re.findall(r'[A-Z]{2}', match[1])}
+    if match := re.fullmatch(r'Applicants must graduate by (20[0-9]{2})\.', line):
+        return {'label': line, 'field': 'graduation_year', 'check': 'max', 'value': int(match[1])}
+    return None
+
+
+def html_candidate(lead, url, stamp, blocks, claims, draft, proposal):
+    """Interpret every posting block independently of the model's selections."""
+    section = 'overview'
+    observed = {}
+    eligibility, rules, fit = [], [], {}
+    seen_fields = set()
+    deadline = None
+    window = None
+    for i, block in enumerate(blocks):
+        kind, line = block['kind'], block['quote']
+        if kind == 'h1' and i == 0 and line == lead['program']:
+            key = 'program'
+        elif kind in PageBlocks.headings:
+            section = HTML_SECTIONS.get(line.casefold()) if kind != 'h1' else None
+            if section is None:
+                return None
+            continue
+        elif section == 'eligibility':
+            rule = html_requirement(line) if kind in {'p', 'li'} else None
+            if not rule or rule['field'] in seen_fields:
+                return None
+            seen_fields.add(rule['field'])
+            eligibility.append(i)
+            rules.append(rule)
+            continue
+        elif kind == 'a' and section in {'overview', 'applications'} and line in {'Apply', 'Apply now'} and 'url' in block:
+            key = 'application'
+        elif kind in {'p', 'li'} and section in {'overview', 'applications'}:
+            label = intake_label(lead['intake'])
+            if line in {label, f'Intake: {label}'} and section == 'overview':
+                key = 'intake'
+            elif re.fullmatch(r'(?:This is a p|P)aid research (?:internship|fellowship|studentship)\.', line) and section == 'overview':
+                key = 'paid_research'
+            elif line in {'Applications are open.', 'Applications are closed.', 'Applications are not yet open.'}:
+                key = 'window'
+                window = {'Applications are open.': 'open', 'Applications are closed.': 'closed',
+                          'Applications are not yet open.': 'forthcoming'}[line]
+            elif match := re.fullmatch(r'Application deadline \(UTC\): (20[0-9]{2}-[0-9]{2}-[0-9]{2})', line):
+                key = 'deadline'
+                try:
+                    deadline = date.fromisoformat(match[1]).isoformat()
+                except ValueError:
+                    return None
+            elif line in HTML_FIT and section == 'overview' and HTML_FIT[line] not in fit:
+                fit[HTML_FIT[line]] = evidence(url, line, stamp)
+                continue
+            else:
+                return None
+        else:
+            return None
+        if key in observed:
+            return None
+        observed[key] = i
+    expected_rules = [{'block': i, **{k: v for k, v in rule.items() if k != 'label'}}
+                      for i, rule in zip(eligibility, rules)]
+    if (claims != {**observed, 'eligibility': eligibility} or not rules
+            or json.dumps(proposal, sort_keys=True) != json.dumps(expected_rules, sort_keys=True)):
+        return None
+    grounded = draft['evidence']
+    links = lead['source_urls']
+    try:
+        if not 1 <= len(links) <= 10:
+            return None
+        for link in links:
+            exact_https(link)
+    except ValueError:
+        return None
+    for rule, proof in zip(rules, grounded['eligibility']):
+        rule['evidence'] = proof
+    host = exact_https(url)
+    return {
+        'id': lead['id'], 'title': lead['program'], 'organisation': host,
+        'official_domain': host, 'official_url': url, 'application_url': grounded['application']['url'],
+        'intake': lead['intake'], 'paid': True, 'research': True,
+        'application_window': window, 'deadline': deadline, 'deadline_timezone': 'UTC',
+        'lead_urls': links, 'reviewed_at': stamp.isoformat(), 'requirements': rules,
+        'experience_signals': list(fit), 'experience_evidence': fit,
+        'paid_evidence': grounded['paid_research'], 'research_evidence': grounded['paid_research'],
+        'intake_evidence': grounded['intake'], 'deadline_evidence': grounded['deadline'],
+        'window_evidence': grounded['window'], 'application_evidence': grounded['application'],
+        'eligibility_heading': grounded['eligibility_heading'], 'eligibility_evidence': grounded['eligibility'],
+    }
+
+
 def html_draft(lead, url, text, stamp, argv):
     if len(text.encode('utf-8')) > HTML_LIMIT:
         return None
@@ -348,7 +456,7 @@ def html_draft(lead, url, text, stamp, argv):
         return None
     result = extractor_reply({'version': 2, 'blocks': blocks}, argv)
     fields = {'program', 'intake', 'paid_research', 'window', 'deadline', 'application'}
-    if (not isinstance(result, dict) or set(result) != {'version', 'evidence'}
+    if (not isinstance(result, dict) or set(result) not in ({'version', 'evidence'}, {'version', 'evidence', 'rules'})
             or type(result['version']) is not int or result['version'] != 2
             or not isinstance(result['evidence'], dict)):
         raise ValueError('invalid HTML extractor response')
@@ -360,16 +468,18 @@ def html_draft(lead, url, text, stamp, argv):
             or any(type(i) is not int or not 0 <= i < len(blocks) for i in rules + [claims[k] for k in fields])):
         return None
     intake = lead.get('intake')
-    if (not isinstance(intake, dict) or not isinstance(intake.get('season'), str)
+    if (not isinstance(intake, dict) or set(intake) != {'season', 'year'}
+            or not isinstance(intake.get('season'), str)
             or intake['season'] not in SEASON_MONTH
             or type(intake.get('year')) is not int or not 2000 <= intake['year'] <= 2099):
         return None
     application = blocks[claims['application']]
     if (blocks[claims['program']]['kind'] != 'h1' or blocks[claims['program']]['quote'] != lead.get('program')
-            or blocks[claims['intake']]['quote'] != intake_label(intake) or 'url' not in application):
+            or blocks[claims['intake']]['quote'] not in {intake_label(intake), f'Intake: {intake_label(intake)}'}
+            or 'url' not in application):
         return None
     sections = [i for i, block in enumerate(blocks) if block['kind'] in parser.headings
-                and block['quote'].casefold() in {'eligibility', 'eligibility criteria', 'qualifications'}]
+                and HTML_SECTIONS.get(block['quote'].casefold()) == 'eligibility']
     if len(sections) != 1:
         return None
     start = sections[0]
@@ -381,7 +491,8 @@ def html_draft(lead, url, text, stamp, argv):
     grounded['application']['url'] = application['url']
     grounded['eligibility_heading'] = evidence(url, blocks[start]['quote'], stamp)
     grounded['eligibility'] = [evidence(url, blocks[i]['quote'], stamp) for i in rules]
-    return {'id': lead['id'], 'status': 'unverified', 'evidence': grounded}
+    draft = {'id': lead['id'], 'status': 'unverified', 'evidence': grounded}
+    return draft, html_candidate(lead, url, stamp, blocks, claims, draft, result.get('rules'))
 
 
 def page_lines(text):
@@ -518,7 +629,7 @@ def read_json(path):
     return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_keys)
 
 
-def run(directory, fetch, search, clock, *, generic_drafts_only=False):
+def run(directory, fetch, search, clock, *, no_legacy_text=False):
     approvals = read_json(directory / APPROVALS)
     if not isinstance(approvals, dict) or len(approvals) > LEAD_LIMIT:
         raise ValueError('expected at most eight lead approvals')
@@ -574,13 +685,17 @@ def run(directory, fetch, search, clock, *, generic_drafts_only=False):
         stamp = clock()
         outcomes[lead_id] = unsupported
         if isinstance(text, str) and text.lstrip('\ufeff \r\n\t').startswith('<'):
-            draft = html_draft(leads[lead_id], url, text, stamp, argv)
-            if draft is not None:
-                drafts.append(draft)
-                outcomes[lead_id] = ('draft', 'HTML draft only; review the official evidence before promotion.')
+            if checked := html_draft(leads[lead_id], url, text, stamp, argv):
+                draft, record = checked
+                if record:
+                    records.append(record)
+                    outcomes[lead_id] = confirmed
+                else:
+                    drafts.append(draft)
+                    outcomes[lead_id] = ('draft', 'HTML draft only; review unsupported or unconfirmed source claims.')
             continue
-        if generic_drafts_only:
-            outcomes[lead_id] = ('held', 'Weekly verification requires a reviewed adapter for promotion.')
+        if no_legacy_text:
+            outcomes[lead_id] = ('held', 'Weekly verification does not promote legacy plain text.')
             continue
         checked = candidate(leads[lead_id], approval, page_lines(text), stamp, fetch, search, clock)
         if checked is not None:
@@ -605,8 +720,7 @@ def main(argv=None):
     parser.add_argument('--data-dir')
     parser.add_argument('--replay', type=Path, help='Use only synthetic local page captures')
     parser.add_argument('--now', help='Fixed UTC timestamp (replay only)')
-    parser.add_argument('--generic-drafts-only', action='store_true',
-                        help='Do not promote leads without a reviewed program adapter')
+    parser.add_argument('--no-legacy-text', action='store_true', help='Do not promote legacy plain-text pages')
     args = parser.parse_args(argv)
     try:
         fetch, clock = fetch_page, lambda: datetime.now(timezone.utc)
@@ -630,7 +744,7 @@ def main(argv=None):
                 raise ValueError('--now must be UTC')
             clock = lambda: stamp
         summary = run(_data_dir(args.data_dir), fetch, search, clock,
-                      generic_drafts_only=args.generic_drafts_only)
+                      no_legacy_text=args.no_legacy_text)
     except (OSError, ValueError, HTTPException, subprocess.SubprocessError, KeyError, TypeError, RecursionError):
         print('verification failed; generated evidence unchanged. Check approvals, saved leads, pages, and extractor.',
               file=sys.stderr)

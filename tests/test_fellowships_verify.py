@@ -133,6 +133,44 @@ class WeeklyVerification(unittest.TestCase):
             '--now', now + 'T00:00:00Z',
         ], text=True, capture_output=True, timeout=10)
 
+    def setup_organizer_html(self):
+        self.page = '''<!doctype html><html><head><title>Example Lab</title></head><body>
+        <main><h1>Example Lab</h1><p>Intake: Summer 2027</p>
+        <section><h2>About the program</h2><p>This is a paid research internship.</p>
+        <p>Analyze research data.</p></section>
+        <section><h2>Who can apply</h2><ul>
+        <li>Applicants must be citizens of UK or IE.</li>
+        <li>Applicants must graduate by 2028.</li></ul></section>
+        <section><h2>Applications</h2><p>Applications are open.</p>
+        <p>Application deadline (UTC): 2027-02-10</p><a href="/apply/2027">Apply now</a></section>
+        </main></body></html>'''
+        self.put('profile.json', {'citizenship': 'UK', 'graduation_year': 2028,
+                                  'experience': ['research data analysis'], 'unapproved_key': 'private sentinel'})
+
+    def test_weekly_promotes_approved_organizer_html_and_rescores_locally(self):
+        self.setup_organizer_html()
+        self.put('replay.json', {'pages': {self.url: self.page}})
+        argv = json.dumps([sys.executable, str(self.stub.resolve()), 'html-proposal'])
+        with patch.dict(os.environ, {'FELLOWSHIPS_EXTRACTOR_ARGV': argv}):
+            result = self.run_composed_weekly(self.stub.parent / 'discovery')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['verified'], 1)
+        entry, = self.shortlist()['open']
+        self.assertTrue(entry['ready_to_apply'])
+        self.assertEqual(entry['application_url'], 'https://organizer.example/apply/2027')
+        self.assertEqual(entry['deadline'], '2027-02-10')
+        self.assertEqual(entry['score'], 10)
+        self.assertEqual(entry['eligibility'][1]['evidence']['quote'], 'Applicants must graduate by 2028.')
+        record, = json.loads((self.directory / 'generated-evidence.json').read_bytes())['opportunities']
+        self.assertEqual(record['experience_evidence']['research data analysis']['quote'], 'Analyze research data.')
+        self.assertNotIn('private sentinel', json.dumps(record))
+        self.put('profile.json', {'citizenship': 'UK', 'graduation_year': 2028})
+        self.assertEqual(self.shortlist()['open'][0]['score'], 1)
+        self.put('profile.json', {'citizenship': 'UK'})
+        self.assertEqual(self.shortlist()['counts']['unresolved'], 1)
+        self.put('profile.json', {'citizenship': 'UK', 'graduation_year': 2029})
+        self.assertEqual(self.shortlist()['counts']['ineligible'], 1)
+
     def test_weekly_seeds_approved_openlab_then_reverifies_during_aggregator_outage(self):
         self.directory = self.directory / 'fresh'
         self.directory.mkdir()

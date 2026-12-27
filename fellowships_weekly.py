@@ -21,7 +21,7 @@ def main(argv=None):
         parser.error('--now requires replay')
 
     common = ['--data-dir', args.data_dir] if args.data_dir else []
-    discovery, verification = common.copy(), common + ['--generic-drafts-only']
+    discovery, verification = common.copy(), common + ['--no-legacy-text']
     if args.discovery_replay:
         discovery += ['--replay', args.discovery_replay]
         verification += ['--replay', args.verification_replay]
