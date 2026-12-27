@@ -209,7 +209,10 @@ const PANEL_IDS = [
     'fellowships-open',
     'fellowships-later',
     'fellowships-closed',
-    'fellowships-review'
+    'fellowships-review',
+    'fellowships-verification',
+    'fellowships-verification-run',
+    'fellowships-verification-outcomes'
 ];
 
 function runPanel(fetchImpl, {now = () => NOW, timeout = () => {}, clearTimeout = () => {}} = {}) {
@@ -240,6 +243,21 @@ function runPanel(fetchImpl, {now = () => NOW, timeout = () => {}, clearTimeout 
     const code = fs.readFileSync(path.join(__dirname, '..', 'js', 'fellowships.js'), 'utf8');
     vm.runInNewContext(code, context);
     return {elements, alerts};
+}
+
+async function testVerificationProgressIsVisibleEvenWithoutFreshShortlistEvidence() {
+    const served = {status: 'ok', open: [], later: [], verification_progress: {
+        generated_at: '2026-12-26T09:00:00Z', outcomes: [
+            {id: 'failed-lab', status: 'held', reason: 'Extractor timed out.'},
+            {id: 'queued-lab', status: 'deferred', reason: 'Queued.', retained: true}
+        ]}};
+    const {elements} = runPanel(async () => ({ok: true, json: async () => served}));
+    await settle();
+    assert.strictEqual(elements['fellowships-verification'].hidden, false);
+    assert.match(textOf(elements['fellowships-verification-run']), /2026-12-26/);
+    const rendered = textOf(elements['fellowships-verification-outcomes']);
+    assert.match(rendered, /failed-lab.*held.*Extractor timed out/i);
+    assert.match(rendered, /queued-lab.*deferred.*retained/i);
 }
 
 async function testExactCutoffDisablesTheRenderedApplyLinkWithoutAnotherFetch() {
@@ -724,6 +742,7 @@ Promise.resolve()
     .then(testPanelRendersConfirmedEntries)
     .then(testTrackedClosedIntakesKeepStatusWithoutAnApplyAction)
     .then(testExactCutoffDisablesTheRenderedApplyLinkWithoutAnotherFetch)
+    .then(testVerificationProgressIsVisibleEvenWithoutFreshShortlistEvidence)
     .then(testFreshReviewedIntakeShowsConflictWithoutAnApplyAction)
     .then(testPanelReportsAnUnavailableSource)
     .then(testPanelLinksToTheMatchedReceipt)

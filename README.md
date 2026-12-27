@@ -274,7 +274,7 @@ Set `FELLOWSHIPS_DATA_DIR` in the private systemd EnvironmentFile. The default i
 `~/fellowships`. Missing required files report unconfigured. Invalid shortlist
 input fails closed. If only `reviewed.json` is unreadable and operator records
 are available, the shortlist shows those records with a warning. The route is
-`/api/fellowships/shortlist`, cached for 60 seconds.
+`/api/fellowships/shortlist`, cached for up to 60 seconds. The cache ends early at an exact cutoff or review expiry. The tab also shows each lead's last verification result.
 
 Write one status with `POST /api/fellowships/status` and a body of
 `{"id": "<opportunity id>", "status": "applied"}`. The route requires the

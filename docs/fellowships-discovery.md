@@ -29,6 +29,8 @@ timeout 270s python3 fellowships_weekly.py --data-dir "$HOME/fellowships"
 
 A saved result can hold every lead. The weekly command can confirm supported organizer HTML and the exact CERN posting. It does not promote legacy plain-text leads. Neither step writes application status.
 
+The weekly command limits discovery fetches to 45 seconds and each lead check to 60 seconds. It stops verification work at 240 seconds, before the outer 270-second limit. It saves completed checks and marks unfinished checks as deferred. The outer `timeout` remains a safeguard for the whole command.
+
 For an authorized future schedule, use the dashboard owner's account and the same private directory as the dashboard. This example runs each Monday at 09:00 in the scheduler's local timezone. Replace both example paths. Do not install the entry as part of this change.
 
 ```cron
@@ -70,7 +72,7 @@ This example matches `/programs/lab` and `/programs/lab/2027` on `organizer.exam
 
 Discovery records candidate links from Opportunity Desk RSS item links and HTML anchors in the item's description or full content. It does not fetch the listing article, extract links from roundups, or search for organizer URLs. A link is not proof of authority. The verifier checks the local allowlist, excludes the configured aggregator domains, and requires one unambiguous matching URL. It holds leads with more than eight candidate links or multiple matches. A retained lead can reuse its saved candidate links. A rediscovered lead uses only its current candidate links.
 
-Explicit approvals take precedence, including when their evidence fails. They reserve slots in the eight-lead limit. The verifier fills the remaining slots in saved discovery order. Leads outside this limit stay held; the verifier does not rotate the selection. A missing allowlist grants no organizer trust. An invalid allowlist stops verification without replacing prior generated evidence.
+An explicit approval takes precedence for its lead, even when its evidence fails. The verifier checks CERN first. It then checks one exact approval and one allowlisted organizer lead, if available. Of eight slots, at least one goes to allowlisted organizer leads when the queue is not empty. A saved queue moves attempted leads to the back within each group. Unattempted leads stay queued. A missing allowlist grants no organizer trust. An invalid allowlist stops verification without replacing prior generated evidence.
 
 A prefix does not seed leads, authorize referrals, or supply evidence. Only leads with a stated season and year can use it. The same independent HTML checks apply, and an application URL must also be canonical and on the same host. Unsupported or incomplete evidence stays held. Use an explicit approval for a targeted fallback or the exact CERN posting. No approval file is required for allowlist-only verification.
 
@@ -137,7 +139,7 @@ These are examples of the supported forms; do not rewrite the organizer's page t
 | Graduation year | `Applicants must graduate by 2028.` or `Graduation year at most: 2028` |
 | Enrollment | `Applicants must be currently enrolled students.` |
 
-The shortlist checks only `citizenship` (country code), `graduation_year` (integer), and `currently_enrolled` (Boolean) for generic HTML rules. It uses local `experience` values to score the supported work statements. Use `research data analysis`, `laboratory experiments`, or `research software development` if applicable. It uses `confirmed_date_conflicts` in the local profile if the value for the lead ID is `true`. It displays the approved host when no reviewed organizer record supplies a name.
+The shortlist checks only `citizenship` (country code), `graduation_year` (integer from 2000 through 2099), and `currently_enrolled` (Boolean) for generic HTML rules. It uses local `experience` values to score the supported work statements. Use `research data analysis`, `laboratory experiments`, or `research software development` if applicable. It uses `confirmed_date_conflicts` in the local profile if the value for the lead ID is `true`. It displays the approved host when no reviewed organizer record supplies a name.
 
 #### One targeted eligibility fallback
 
@@ -197,9 +199,11 @@ The request does not include the profile, application status, operator reviews, 
 
 The verifier caps the request at 1,000,000 bytes and stops reading a reply beyond 256,000 bytes. It limits each extraction to 45 seconds. Keep the outer timeout for the full run, including DNS and all approved pages.
 
-Exit `0` reports verified and held counts and replaces only `generated-evidence.json`, even if all leads are held. Check `outcomes` in that file for each lead's ID, verification status (`held`, `draft`, or `confirmed`), and reason. The dashboard does not display these outcomes. A draft counts as held. Outcomes do not include local profile data. If the extractor variable is unset, generic leads stay held without a fetch. CERN can still verify.
+Exit `0` from the verifier reports verified and held counts, plus deferred and retained counts when nonzero. A draft counts as held. The Fellowships tab shows the last saved run under **Official verification progress**. It shows each lead's status, reason, and check start time when available. These outcomes do not include local profile data. If the extractor variable is unset, generic leads stay held without a fetch. CERN can still verify.
 
-A failed page fetch, failed or degraded search, or search with no approved result holds only that lead. Other leads can still verify. If the previous record still matches the lead and approvals, the verifier keeps it under `last_verified` without changing its evidence dates. The shortlist ignores `last_verified`, `drafts`, and `outcomes`. A definite conflict or unsupported page removes that lead's previous generated record. Exit `2` indicates a run-level error, such as a missing replay capture, invalid input, or extractor failure. It leaves the prior file unchanged.
+A failed fetch, unusable search, or extractor timeout, invalid reply, or overflow affects only that lead. The verifier saves matching prior evidence under `last_verified`, outside the shortlist, without changing its dates. A definite conflict or unsupported page removes the previous generated record. A lead outside the weekly check selection can keep active evidence from the previous run. The evidence must still match the lead and approved URLs, be within 30 days, and have a window that has not closed. A check that fails or is deferred by the time limit cannot keep active evidence. The verifier never restores active evidence from `last_verified`.
+
+Exit `2` indicates a run-level error, such as invalid configuration, failure to launch the extractor, or a missing replay capture. It leaves the prior generated evidence file unchanged.
 
 Operator source records and manual reviews take precedence. The shortlist applies the 30-day review limit and compares eligibility against the local profile. Verification does not change application status or send messages.
 

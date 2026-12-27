@@ -124,17 +124,21 @@ def load_shortlist(data_dir=None, now=None):
         source = _read_json(source_path) if has_source else {"opportunities": []}
         profile = _read_json(profile_path)
         generated_error = False
+        progress = None
         if not review_error:
             try:
                 generated = _read_json(generated_path)
                 if not isinstance(generated, dict) or not isinstance(generated.get("opportunities"), list):
                     raise ValueError("expected an opportunities list")
                 reviewed = [*reviewed, *generated["opportunities"]]
+                progress = _verification_progress(generated)
             except FileNotFoundError:
                 pass
             except (OSError, ValueError, RecursionError):
                 generated_error = True
         result = build_shortlist(source, profile, now=now, reviewed=reviewed)
+        if progress is not None:
+            result["verification_progress"] = progress
         if generated_error:
             result["generated_intake_error"] = "Generated evidence is unreadable. Showing operator records only."
         if review_error:
@@ -142,6 +146,24 @@ def load_shortlist(data_dir=None, now=None):
         return result
     except (OSError, ValueError) as error:
         return _failed("invalid", f"Fellowships source is invalid: {error}")
+
+
+def _verification_progress(generated):
+    stamp, outcomes = generated.get('generated_at'), generated.get('outcomes')
+    if not isinstance(outcomes, list):
+        return None
+    public = []
+    for outcome in outcomes:
+        if (not isinstance(outcome, dict) or outcome.get('status') not in ('confirmed', 'draft', 'held', 'deferred')
+                or not all(isinstance(outcome.get(key), str) for key in ('id', 'reason'))):
+            continue
+        row = {key: outcome[key] for key in ('id', 'status', 'reason')}
+        if isinstance(outcome.get('checked_at'), str):
+            row['checked_at'] = outcome['checked_at']
+        if outcome.get('retained') is True:
+            row['retained'] = True
+        public.append(row)
+    return {'generated_at': stamp if isinstance(stamp, str) else None, 'outcomes': public}
 
 
 def _failed(status, message):

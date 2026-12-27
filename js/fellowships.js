@@ -398,8 +398,23 @@ if (typeof document !== 'undefined') {
             return article;
         }
 
+        function renderVerification(progress) {
+            const details = document.getElementById('fellowships-verification');
+            if (!details) return;
+            const outcomes = Array.isArray(progress?.outcomes) ? progress.outcomes : [];
+            details.hidden = outcomes.length === 0;
+            const run = document.getElementById('fellowships-verification-run');
+            if (run) run.textContent = progress?.generated_at ? 'Last saved run: ' + progress.generated_at : '';
+            const list = document.getElementById('fellowships-verification-outcomes');
+            list?.replaceChildren(...outcomes.map(item => node('li', 'fellowship-meta',
+                `${item.id}: ${item.status}. ${item.reason}`
+                + (item.checked_at ? ' Check started: ' + item.checked_at + '.' : '')
+                + (item.retained ? ' Prior evidence retained at this run.' : ''))));
+        }
+
         function render() {
             clearTimeout(cutoffTimer);
+            renderVerification(failed ? null : data?.verification_progress);
             const now = Date.now();
             const view = shortlistView(data, now, failed);
             const status = document.getElementById('fellowships-status');

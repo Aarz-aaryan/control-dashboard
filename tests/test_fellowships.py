@@ -197,6 +197,26 @@ class DashboardRouteTests(unittest.TestCase):
         self.assertEqual([item['score'] for item in payload['open']], [7, 4])
         self.assertEqual(payload['counts']['unresolved'], 1)
 
+    def test_http_shortlist_reports_lead_progress_without_private_snapshots(self):
+        stamp = '2027-01-08T09:00:00+00:00'
+        outcomes = [
+            {'id': 'fresh', 'status': 'confirmed', 'reason': 'Confirmed.', 'checked_at': stamp},
+            {'id': 'failed', 'status': 'held', 'reason': 'Extractor timed out.', 'checked_at': stamp},
+            {'id': 'queued', 'status': 'deferred', 'reason': 'Queued.', 'retained': True},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / 'profile.json').write_text('{}')
+            (path / 'generated-evidence.json').write_text(json.dumps({
+                'generated_at': stamp, 'opportunities': [], 'last_verified': [{'id': 'private snapshot'}],
+                'check_order': ['private queue'], 'drafts': [{'id': 'private draft'}], 'outcomes': outcomes,
+            }))
+            with self.dashboard(directory) as get_shortlist:
+                payload = get_shortlist()
+        self.assertEqual(payload['verification_progress'], {'generated_at': stamp, 'outcomes': outcomes})
+        self.assertNotIn('private', json.dumps(payload))
+        self.assertEqual(payload['open'], [])
+
     def test_http_shortlist_closes_at_exact_cutoff_even_with_a_warm_cache(self):
         from fellowships_status import set_status
 
