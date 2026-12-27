@@ -405,7 +405,7 @@ def openlab_candidate(lead, text, stamp):
 
 HTML_SECTIONS = {
     'about the program': 'overview', 'about the programme': 'overview', 'overview': 'overview',
-    'research work': 'overview', 'funding': 'overview',
+    'research work': 'research', 'funding': 'funding',
     'eligibility': 'eligibility', 'eligibility criteria': 'eligibility',
     'qualifications': 'eligibility', 'who can apply': 'eligibility', 'who can apply?': 'eligibility',
     'applications': 'applications', 'how to apply': 'applications',
@@ -417,6 +417,12 @@ HTML_FIT = {
 }
 
 
+HTML_WINDOWS = {
+    'Applications are open.': 'open', 'Applications are closed.': 'closed',
+    'Applications are not yet open.': 'forthcoming', 'Applications are accepted on a rolling basis.': 'rolling',
+}
+
+
 def html_requirement(line):
     if rule := requirement(line):
         return rule
@@ -424,6 +430,10 @@ def html_requirement(line):
         return {'label': line, 'field': 'citizenship', 'check': 'in', 'values': re.findall(r'[A-Z]{2}', match[1])}
     if match := re.fullmatch(r'Applicants must graduate by (20[0-9]{2})\.', line):
         return {'label': line, 'field': 'graduation_year', 'check': 'max', 'value': int(match[1])}
+    if line == 'Applicants must be currently enrolled students.':
+        return {'label': line, 'field': 'currently_enrolled', 'check': 'is', 'value': True}
+    if line == 'Applicants of all nationalities are welcome.':
+        return {'label': line, 'field': None, 'check': 'unrestricted'}
     return None
 
 
@@ -432,9 +442,10 @@ def html_candidate(lead, url, stamp, blocks, claims, draft, proposal):
     section = 'overview'
     observed = {}
     eligibility, rules, fit = [], [], {}
+    research_actions = []
     seen_fields = set()
-    deadline = None
-    window = None
+    deadline = window = None
+    separate_funding = False
     for i, block in enumerate(blocks):
         kind, line = block['kind'], block['quote']
         if kind == 'h1' and i == 0 and line == lead['program']:
@@ -454,23 +465,33 @@ def html_candidate(lead, url, stamp, blocks, claims, draft, proposal):
             continue
         elif kind == 'a' and section in {'overview', 'applications'} and line in {'Apply', 'Apply now'} and 'url' in block:
             key = 'application'
-        elif kind in {'p', 'li'} and section in {'overview', 'applications'}:
+        elif kind in {'p', 'li'}:
             label = intake_label(lead['intake'])
             if line in {label, f'Intake: {label}'} and section == 'overview':
                 key = 'intake'
-            elif re.fullmatch(r'(?:This is a p|P)aid research (?:internship|fellowship|studentship)\.', line) and section == 'overview':
+            elif section == 'overview' and re.fullmatch(
+                r'(?:This is a p|P)aid research (?:internship|fellowship|studentship)\.', line
+            ):
                 key = 'paid_research'
-            elif line in {'Applications are open.', 'Applications are closed.', 'Applications are not yet open.'}:
+            elif section in {'overview', 'funding'} and line == 'Participants receive a stipend.':
+                key = 'paid_research'
+                separate_funding = True
+            elif section in {'overview', 'applications'} and line in HTML_WINDOWS:
                 key = 'window'
-                window = {'Applications are open.': 'open', 'Applications are closed.': 'closed',
-                          'Applications are not yet open.': 'forthcoming'}[line]
-            elif match := re.fullmatch(r'Application deadline \(UTC\): (20[0-9]{2}-[0-9]{2}-[0-9]{2})', line):
+                window = HTML_WINDOWS[line]
+            elif section in {'overview', 'applications'} and line.startswith('Application deadline (UTC): '):
                 key = 'deadline'
+                match = re.fullmatch(r'Application deadline \(UTC\): (20[0-9]{2}-[0-9]{2}-[0-9]{2})', line)
                 try:
-                    deadline = date.fromisoformat(match[1]).isoformat()
+                    deadline = date.fromisoformat(match[1]).isoformat() if match else None
                 except ValueError:
                     return None
-            elif line in HTML_FIT and section == 'overview' and HTML_FIT[line] not in fit:
+                if deadline is None:
+                    return None
+            elif section in {'overview', 'applications'} and line == 'There is no application deadline.':
+                key = 'deadline'
+            elif section in {'overview', 'research'} and line in HTML_FIT and HTML_FIT[line] not in fit:
+                research_actions.append(i)
                 fit[HTML_FIT[line]] = evidence(url, line, stamp)
                 continue
             else:
@@ -480,6 +501,14 @@ def html_candidate(lead, url, stamp, blocks, claims, draft, proposal):
         if key in observed:
             return None
         observed[key] = i
+    if separate_funding:
+        if not research_actions:
+            return None
+        observed['research'] = research_actions[0]
+    if deadline is None and window != 'rolling':
+        return None
+    if None in seen_fields and 'citizenship' in seen_fields:
+        return None
     expected_rules = [{'block': i, **{k: v for k, v in rule.items() if k != 'label'}}
                       for i, rule in zip(eligibility, rules)]
     if (claims != {**observed, 'eligibility': eligibility} or not rules
@@ -501,10 +530,11 @@ def html_candidate(lead, url, stamp, blocks, claims, draft, proposal):
         'id': lead['id'], 'title': lead['program'], 'organisation': host,
         'official_domain': host, 'official_url': url, 'application_url': grounded['application']['url'],
         'intake': lead['intake'], 'paid': True, 'research': True,
-        'application_window': window, 'deadline': deadline, 'deadline_timezone': 'UTC',
+        'application_window': window, 'deadline': deadline, 'deadline_timezone': 'UTC' if deadline else None,
         'lead_urls': links, 'reviewed_at': stamp.isoformat(), 'requirements': rules,
         'experience_signals': list(fit), 'experience_evidence': fit,
-        'paid_evidence': grounded['paid_research'], 'research_evidence': grounded['paid_research'],
+        'paid_evidence': grounded['paid_research'],
+        'research_evidence': grounded.get('research', grounded['paid_research']),
         'intake_evidence': grounded['intake'], 'deadline_evidence': grounded['deadline'],
         'window_evidence': grounded['window'], 'application_evidence': grounded['application'],
         'eligibility_heading': grounded['eligibility_heading'], 'eligibility_evidence': grounded['eligibility'],
@@ -530,6 +560,8 @@ def html_draft(lead, url, text, stamp, argv):
             or not isinstance(result['evidence'], dict)):
         raise ValueError('invalid HTML extractor response')
     claims = result['evidence']
+    if 'research' in claims:
+        fields.add('research')
     if set(claims) != fields | {'eligibility'}:
         raise ValueError('invalid HTML evidence fields')
     rules = claims['eligibility']

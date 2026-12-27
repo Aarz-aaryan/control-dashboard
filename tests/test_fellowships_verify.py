@@ -171,6 +171,38 @@ class WeeklyVerification(unittest.TestCase):
         self.put('profile.json', {'citizenship': 'UK', 'graduation_year': 2029})
         self.assertEqual(self.shortlist()['counts']['ineligible'], 1)
 
+    def test_html_with_separate_funding_and_research_supports_later_rolling_intake(self):
+        self.put('discovery.json', {'leads': [{
+            'id': 'coastal--autumn-2028', 'program': 'Coastal Field Fellows',
+            'source_urls': ['https://listing.example/coastal'],
+            'intake': {'season': 'autumn', 'year': 2028},
+        }]})
+        self.put('verification-approvals.json', {'coastal--autumn-2028': {'official': self.url}})
+        self.put('profile.json', {'currently_enrolled': True, 'experience': ['laboratory experiments']})
+        page = '''<main><h1>Coastal Field Fellows</h1><p>Autumn 2028</p>
+        <h2>Eligibility criteria</h2><p>Applicants of all nationalities are welcome.</p>
+        <p>Applicants must be currently enrolled students.</p>
+        <h2>Research work</h2><ol><li>Conduct <strong>laboratory experiments</strong>.</li></ol>
+        <h2>Funding</h2><p>Participants receive a stipend.</p>
+        <h2>How to apply</h2><p>Applications are accepted on a rolling basis.</p>
+        <p>There is no application deadline.</p><p><a href="/coastal/apply">Apply</a></p></main>'''
+        result = self.run_weekly(pages={self.url: page}, mode='html-coastal')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entry, = self.shortlist()['later']
+        self.assertIsNone(entry['deadline'])
+        self.assertEqual(entry['application_window'], 'rolling')
+        self.assertEqual(entry['paid_evidence']['quote'], 'Participants receive a stipend.')
+        tracked = set_status(entry['id'], 'applied', self.directory)
+        record, = json.loads((self.directory / 'generated-evidence.json').read_bytes())['opportunities']
+        self.assertEqual(record['research_evidence']['quote'], 'Conduct laboratory experiments.')
+        self.put('reviewed.json', {'opportunities': [{**record, 'application_window': 'closed'}]})
+        result = self.run_weekly(pages={self.url: page}, mode='html-coastal')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.shortlist()['later'], [])
+        closed, = attach_status(self.shortlist(), self.directory)['closed']
+        self.assertFalse(closed['ready_to_apply'])
+        self.assertEqual(closed['application'], tracked)
+
     def test_html_promotion_holds_uncovered_or_contradictory_page_content(self):
         self.setup_organizer_html()
         self.assertEqual(self.run_weekly(mode='html-proposal').returncode, 0)

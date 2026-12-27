@@ -13,6 +13,21 @@ if request['version'] == 2:
     quotes = [block['quote'] for block in request['blocks']]
     for excluded in ('Search jobs', 'Hidden fake evidence', 'Site information'):
         assert excluded not in quotes
+    if sys.argv[1] == 'html-coastal':
+        claims = {key: quotes.index(quote) for key, quote in {
+            'program': 'Coastal Field Fellows', 'intake': 'Autumn 2028',
+            'paid_research': 'Participants receive a stipend.', 'research': 'Conduct laboratory experiments.',
+            'window': 'Applications are accepted on a rolling basis.', 'deadline': 'There is no application deadline.',
+            'application': 'Apply',
+        }.items()}
+        claims['eligibility'] = [quotes.index('Applicants of all nationalities are welcome.'),
+                                 quotes.index('Applicants must be currently enrolled students.')]
+        rules = [
+            {'block': claims['eligibility'][0], 'field': None, 'check': 'unrestricted'},
+            {'block': claims['eligibility'][1], 'field': 'currently_enrolled', 'check': 'is', 'value': True},
+        ]
+        json.dump({'version': 2, 'evidence': claims, 'rules': rules}, sys.stdout)
+        sys.exit(0)
     if sys.argv[1].startswith('html-proposal'):
         claims = {key: quotes.index(quote) for key, quote in {
             'program': 'Example Lab', 'intake': 'Intake: Summer 2027',
