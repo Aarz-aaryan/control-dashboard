@@ -250,19 +250,17 @@ Tests: `python3 -m unittest tests.test_backup_health -v` and
 
 ## Fellowships shortlist
 
-The Fellowships tab reads one operator-captured official source and shows only the
-opportunities whose requirements carry quoted HTTPS evidence on the opportunity's
-own official domain. Eligibility comes from that evidence. The 1-10 score explains
-experience fit only, so an eligible low score stays visible while unresolved,
-ineligible and closed rounds are counted but never listed. Summer 2027 is the
-priority bucket; later and rolling intakes stay visible in a second bucket.
+The Fellowships tab shows verified paid research placements. The next summer intake (Summer 2027 initially) comes first. Other and rolling intakes remain visible. The 1–10 score measures experience fit only. A confirmed date conflict does not hide an eligible intake, but it removes the apply action.
 
-The private data directory holds three files and is never committed:
+See [Fellowships discovery and review](docs/fellowships-discovery.md) for the weekly command, private files, and targeted eligibility search procedure.
+
+The private data directory is never committed. The shortlist and status controls use these files:
 
 | File | Contents |
 |------|----------|
 | `source.json` | Operator capture of official pages: paid/research flags, intake, deadline, application link, quoted requirements. |
 | `profile.json` | Applicant citizenship, graduation year, availability and experience signals. |
+| `reviewed.json` | Reviewed intake records. The shortlist can use these records without `source.json`. |
 | `status.json` | Application status per opportunity id: `not_applied`, `applied` or `heard_back`, with its source and update time. A matched email also keeps its message id, link and arrival time. |
 
 Each visible card carries three controls: Not applied, Applied and Heard back. A
@@ -271,9 +269,10 @@ intake availability stays separate. Every status records its source: `manual`
 for a change made in the tab, and `email` for a matched receipt.
 
 Set `FELLOWSHIPS_DATA_DIR` in the private systemd EnvironmentFile. The default is
-`~/fellowships`. A missing directory reports unconfigured and unreadable JSON
-reports invalid; both fail closed instead of showing an empty healthy list. The
-route is `/api/fellowships/shortlist`, cached for 60 seconds.
+`~/fellowships`. Missing required files report unconfigured. Invalid shortlist
+input fails closed. If only `reviewed.json` is unreadable and operator records
+are available, the shortlist shows those records with a warning. The route is
+`/api/fellowships/shortlist`, cached for 60 seconds.
 
 Write one status with `POST /api/fellowships/status` and a body of
 `{"id": "<opportunity id>", "status": "applied"}`. The route requires the
@@ -400,9 +399,7 @@ The tests prove the adapter with a fake mailbox only.
 Tests: `python3 -m unittest tests.test_fellowships tests.test_fellowships_status tests.test_fellowships_mail tests.test_fellowships_mail_proton tests.test_fellowships_review tests.test_fellowships_classify -v`
 and `node tests/test_fellowships.js`.
 
-Ticket #7 delivers this one source end to end. The weekly discovery pass, further
-sources and any web search are still to build (ticket #8). The fixture profile and
-source are synthetic and use only RFC 2606 documentation hosts.
+The fixture profile and source are synthetic and use only RFC 2606 documentation hosts.
 
 ## Dashboard health safeguards
 

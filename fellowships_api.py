@@ -1,22 +1,29 @@
-"""Fellowships shortlist API with cached reads and application and review writes."""
+"""Fellowships API with cached shortlist and discovery reads and application writes."""
 import json
 import os
 import threading
 import time
 
 import fellowships
+import fellowships_discovery
 import fellowships_mail
 import fellowships_mail_proton as proton
 import fellowships_review
 import fellowships_status
 
 SHORTLIST_PATH = "/api/fellowships/shortlist"
+DISCOVERY_PATH = "/api/fellowships/discovery"
 STATUS_PATH = "/api/fellowships/status"
 REVIEW_PATH = "/api/fellowships/review"
 HISTORY_PATH = "/api/fellowships/history"
-SOURCES = {SHORTLIST_PATH: (None, 60)}
 POST_PATHS = {STATUS_PATH, REVIEW_PATH, HISTORY_PATH}
 MAX_BODY = 4096
+
+# Each read route loads saved files only, with a cache lifetime in seconds.
+SOURCES = {
+    SHORTLIST_PATH: (fellowships.load_shortlist, 60),
+    DISCOVERY_PATH: (fellowships_discovery.load_discovery_document, 60),
+}
 
 _lock = threading.Lock()
 _cache = {}
@@ -123,27 +130,29 @@ def _serve_review(handler, body):
 
 def visible_ids():
     """Identifiers the tab can offer, so a write cannot invent an entry."""
-    return {item["id"] for item in _items(_payload())}
+    with _source_locks[SHORTLIST_PATH]:
+        return {item["id"] for item in _items(_payload(SHORTLIST_PATH))}
 
 
 def _serve(handler, path):
-    handler._json(200, json.dumps(_payload()).encode("utf-8"))
+    handler._json(200, json.dumps(_payload(path)).encode("utf-8"))
 
 
-def _payload():
-    _url, ttl = SOURCES[SHORTLIST_PATH]
+def _payload(path=SHORTLIST_PATH):
+    loader, ttl = SOURCES[path]
     now = time.time()
     with _lock:
-        cached = _cache.get(SHORTLIST_PATH)
+        cached = _cache.get(path)
     if not cached or now - cached["fetched_at"] >= ttl:
-        payload = fellowships_review.attach_review(
-            fellowships_status.attach_status(fellowships.load_shortlist()))
-        enabled = bool(_history_session())
-        for item in _items(payload):
-            item["history_available"] = bool(item.pop("mail_history_subject")) and enabled
+        payload = loader()
+        if path == SHORTLIST_PATH:
+            payload = fellowships_review.attach_review(fellowships_status.attach_status(payload))
+            enabled = bool(_history_session())
+            for item in _items(payload):
+                item["history_available"] = bool(item.pop("mail_history_subject")) and enabled
         cached = {"payload": payload, "fetched_at": now}
         with _lock:
-            _cache[SHORTLIST_PATH] = cached
+            _cache[path] = cached
     return cached["payload"]
 
 

@@ -1,21 +1,19 @@
-"""Verified Fellowships shortlist (ticket #7).
-
-One operator-captured official source runs through eligibility verification.
-Eligibility is decided only by quoted HTTPS evidence on the opportunity's own
-official domain. The 1-10 score is an experience-only fit and never gates the
-confirmed list.
-"""
+"""Verified Fellowships shortlist from operator and reviewed intake records."""
 from __future__ import annotations
 
 import json
 import os
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULT_DATA_DIR = "~/fellowships"
 DATA_DIR_ENV = "FELLOWSHIPS_DATA_DIR"
 SOURCE_FILE = "source.json"
 PROFILE_FILE = "profile.json"
+REVIEWED_FILE = "reviewed.json"
+REVIEW_MAX_AGE = timedelta(days=30)
+APPLICATION_WINDOWS = ("open", "rolling", "forthcoming", "closed")
 
 OPEN = "open"
 LATER = "later"
@@ -25,25 +23,46 @@ INELIGIBLE = "ineligible"
 BUCKETS = (OPEN, LATER, CLOSED, UNRESOLVED, INELIGIBLE)
 HIDDEN_BUCKETS = (CLOSED, UNRESOLVED, INELIGIBLE)
 
-# Ticket #7 prioritises the Summer 2027 intake. Ticket #8 replaces this fixed
-# window with the weekly discovery pass.
-PRIORITY_INTAKE = {"season": "summer", "year": 2027}
+# Ticket #8 derives the priority window from the calendar, so the weekly
+# discovery pass always leads with the next Summer intake.
+PRIORITY_SEASON = "summer"
 SEASON_MONTH = {"spring": 3, "summer": 6, "autumn": 9, "winter": 12}
 EVIDENCE_KEYS = ("source_url", "quote", "retrieved_at")
 
 
-def build_shortlist(source, profile, now=None):
+def priority_intake(today):
+    """The next Summer intake: this year's until June ends, then the next year's."""
+    year = today.year if today.month <= 6 else today.year + 1
+    return {"season": PRIORITY_SEASON, "year": year}
+
+
+def build_shortlist(source, profile, now=None, reviewed=()):
     """Classify every record and return the confirmed shortlist envelope."""
     now = now or datetime.now(timezone.utc)
     if not isinstance(source, dict) or not isinstance(source.get("opportunities"), list):
         raise ValueError("source must be an object with an 'opportunities' list")
     if not isinstance(profile, dict):
         raise ValueError("profile must be an object")
-    experience = [item for item in (profile.get("experience") or []) if isinstance(item, str)]
-    today = now.date()
+    experience = _string_items(profile.get("experience"))
     buckets = {name: [] for name in BUCKETS}
-    for record in source["opportunities"]:
-        bucket, entry = _classify(record, profile, experience, today)
+    records = source["opportunities"]
+    ids = {_record_id(record) for record in records}
+    rounds = {_round_key(record) for record in records} - {None}
+    latest_review = None
+    for record in records:
+        bucket, entry = _classify(record, profile, experience, now, is_review=False)
+        buckets[bucket].append(entry)
+    for record in reviewed:
+        round_key = _round_key(record)
+        if _record_id(record) in ids or (round_key is not None and round_key in rounds):
+            continue
+        ids.add(_record_id(record))
+        if round_key is not None:
+            rounds.add(round_key)
+        stamp = _review_stamp(record, now)
+        if stamp is not None and (latest_review is None or stamp > latest_review):
+            latest_review = stamp
+        bucket, entry = _classify(record, profile, experience, now, is_review=True)
         buckets[bucket].append(entry)
     for name in (OPEN, LATER):
         buckets[name].sort(key=_visible_sort)
@@ -53,7 +72,8 @@ def build_shortlist(source, profile, now=None):
         "source": {
             "name": source.get("name") or "Official fellowship pages",
             "captured_at": source.get("captured_at"),
-            "record_count": len(source["opportunities"]),
+            "record_count": sum(map(len, buckets.values())),
+            "reviewed_at": latest_review.isoformat() if latest_review else None,
         },
         "counts": {name: len(buckets[name]) for name in BUCKETS},
         "open": buckets[OPEN],
@@ -66,25 +86,44 @@ def build_shortlist(source, profile, now=None):
     }
 
 
+def intake_label(intake):
+    """Human label for an intake window, shared with discovery."""
+    return _intake_label(intake)
+
+
 def load_shortlist(data_dir=None, now=None):
     """Read the private data directory and fail closed on anything missing."""
     directory = os.path.expanduser(data_dir or os.environ.get(DATA_DIR_ENV) or DEFAULT_DATA_DIR)
     source_path = os.path.join(directory, SOURCE_FILE)
     profile_path = os.path.join(directory, PROFILE_FILE)
-    if not os.path.isfile(source_path) or not os.path.isfile(profile_path):
+    reviewed_path = os.path.join(directory, REVIEWED_FILE)
+    has_source = os.path.isfile(source_path)
+    if not os.path.isfile(profile_path) or not (has_source or os.path.isfile(reviewed_path)):
         return _failed(
             "unconfigured",
-            f"Fellowships source is not configured. Add {SOURCE_FILE} and {PROFILE_FILE} "
-            "to the private data directory.",
+            f"Add {PROFILE_FILE} and {SOURCE_FILE} or {REVIEWED_FILE} to the private data directory.",
         )
+    reviewed = []
+    review_error = None
     try:
-        source = _read_json(source_path)
-        profile = _read_json(profile_path)
+        review_source = _read_json(reviewed_path)
+        if not isinstance(review_source, dict) or not isinstance(review_source.get("opportunities"), list):
+            raise ValueError("expected an opportunities list")
+        reviewed = review_source["opportunities"]
+    except FileNotFoundError:
+        pass
     except (OSError, ValueError) as error:
-        return _failed("invalid", f"Fellowships source file is invalid: {error}")
+        if not has_source:
+            return _failed("invalid", f"Reviewed intake file is invalid: {error}")
+        review_error = "Reviewed intake file is unreadable. Showing operator records only."
     try:
-        return build_shortlist(source, profile, now=now)
-    except ValueError as error:
+        source = _read_json(source_path) if has_source else {"opportunities": []}
+        profile = _read_json(profile_path)
+        result = build_shortlist(source, profile, now=now, reviewed=reviewed)
+        if review_error:
+            result["reviewed_intake_error"] = review_error
+        return result
+    except (OSError, ValueError) as error:
         return _failed("invalid", f"Fellowships source is invalid: {error}")
 
 
@@ -105,7 +144,44 @@ def _read_json(path):
         return json.load(handle)
 
 
-def _classify(record, profile, experience, today):
+def _round_key(record):
+    if not isinstance(record, dict) or _url_problem(record.get("official_url")):
+        return None
+    intake = _intake_label(record.get("intake"))
+    if intake == "Unknown intake":
+        return None
+    url = urlsplit(record["official_url"])
+    return url.netloc.lower(), url.path.rstrip("/"), url.query, intake
+
+
+def _review_stamp(record, now):
+    try:
+        stamp = datetime.fromisoformat(record["reviewed_at"])
+        if stamp.tzinfo is not None and now - REVIEW_MAX_AGE <= stamp <= now + timedelta(hours=1):
+            return stamp
+    except (TypeError, ValueError, KeyError):
+        pass
+    return None
+
+
+def _review_problem(record, domain, now):
+    if not _review_stamp(record, now):
+        return "Review date is stale, missing, or invalid."
+    links = record.get("lead_urls")
+    if not isinstance(links, list) or not links or any(_url_problem(url) for url in links):
+        return "Review is missing discovery links."
+    if not _domain_matches(urlsplit(record["official_url"]).hostname, domain):
+        return "Program URL is not on the official domain."
+    if _intake_label(record.get("intake")) == "Unknown intake":
+        return "Intake is not verified."
+    if record.get("application_window") not in APPLICATION_WINDOWS:
+        return "Application window is not verified."
+    if not isinstance(record.get("requirements"), list) or not record["requirements"]:
+        return "Eligibility requirements are not verified."
+    return None
+
+
+def _classify(record, profile, experience, now, is_review):
     problem = _structure_problem(record)
     if problem:
         return INELIGIBLE, {"id": _record_id(record), "reason": problem}
@@ -114,13 +190,18 @@ def _classify(record, profile, experience, today):
     if record["research"] is not True:
         return INELIGIBLE, {"id": record["id"], "reason": "Not a research placement."}
     domain = record["official_domain"].lower()
+    if is_review and (problem := _review_problem(record, domain, now)):
+        return UNRESOLVED, {"id": record["id"], "reason": problem}
     paid_problem = _evidence_problem(record.get("paid_evidence"), domain)
     if paid_problem:
         return UNRESOLVED, {"id": record["id"], "reason": f"Paid status not verified: {paid_problem}."}
     eligibility = []
     unresolved = None
-    for requirement in record.get("requirements") or []:
-        verdict, line = _check_requirement(requirement, profile, domain)
+    requirements = record.get("requirements") or []
+    if not isinstance(requirements, list):
+        return UNRESOLVED, {"id": record["id"], "reason": "Invalid eligibility requirements."}
+    for requirement in requirements:
+        verdict, line = _check_requirement(requirement, profile, domain, is_review)
         if verdict == INELIGIBLE:
             return INELIGIBLE, {"id": record["id"], "reason": f"Fails requirement: {line['label']}."}
         if verdict == UNRESOLVED and unresolved is None:
@@ -129,12 +210,19 @@ def _classify(record, profile, experience, today):
     if unresolved:
         return UNRESOLVED, {"id": record["id"], "reason": unresolved}
     deadline = _deadline(record)
-    if deadline is not None and deadline < today:
-        return CLOSED, {"id": record["id"], "reason": f"Round closed on {deadline.isoformat()}."}
+    deadline_timezone = record.get("deadline_timezone")
+    try:
+        tz = ZoneInfo(deadline_timezone) if deadline_timezone else timezone.utc
+    except (ValueError, TypeError, ZoneInfoNotFoundError):
+        return UNRESOLVED, {"id": record["id"], "reason": "Invalid deadline timezone."}
+    window = record.get("application_window") or "unknown"
+    if window == "closed" or (deadline is not None and deadline < now.astimezone(tz).date()):
+        return CLOSED, {"id": record["id"], "reason": "Application window is closed."}
     intake = record.get("intake")
-    signals = [item for item in (record.get("experience_signals") or []) if isinstance(item, str)]
+    date_conflict = record.get("date_conflict")
+    signals = _string_items(record.get("experience_signals"))
     score, explanation = _score(signals, experience)
-    bucket = OPEN if _is_priority(intake) else LATER
+    bucket = OPEN if _is_priority(intake, now.date()) else LATER
     subject = record.get("mail_history_subject")
     return bucket, {
         "mail_history_subject": subject.strip() if isinstance(subject, str) else "",
@@ -145,6 +233,14 @@ def _classify(record, profile, experience, today):
         "application_url": record["application_url"],
         "intake": _intake_label(intake),
         "deadline": deadline.isoformat() if deadline else None,
+        "deadline_timezone": deadline_timezone,
+        "start_date": record.get("start_date"),
+        "end_date": record.get("end_date"),
+        "date_conflict": date_conflict,
+        "application_window": window,
+        "ready_to_apply": window in ("open", "rolling") and not date_conflict,
+        "lead_urls": record["lead_urls"] if is_review else [],
+        "reviewed_at": record["reviewed_at"] if is_review else None,
         "bucket": bucket,
         "score": score,
         "score_explanation": explanation,
@@ -166,18 +262,24 @@ def _structure_problem(record):
             return f"{key} {problem}."
     if not isinstance(record.get("paid"), bool) or not isinstance(record.get("research"), bool):
         return "paid and research must be booleans."
-    if record.get("deadline") is not None and not _is_iso_date(record.get("deadline")):
-        return "deadline must be an ISO date or null."
+    for key in ("deadline", "start_date", "end_date"):
+        if record.get(key) is not None and not _is_iso_date(record[key]):
+            return f"{key} must be an ISO date or null."
+    if record.get("start_date") and record.get("end_date") and record["start_date"] > record["end_date"]:
+        return "End date is before start date."
+    if record.get("date_conflict") is not None and not isinstance(record["date_conflict"], str):
+        return "date_conflict must be text or null."
     return None
 
 
-def _check_requirement(requirement, profile, domain):
+def _check_requirement(requirement, profile, domain, is_review):
     if not isinstance(requirement, dict) or not isinstance(requirement.get("label"), str):
         return UNRESOLVED, {"label": "Unnamed requirement", "evidence": {}}
     line = {"label": requirement["label"], "evidence": _evidence_fields(requirement.get("evidence"))}
-    if _evidence_problem(requirement.get("evidence"), domain):
+    if _evidence_problem(requirement.get("evidence"), domain, allow_fallback=is_review):
         return UNRESOLVED, line
-    actual = profile.get(requirement.get("field"))
+    field = requirement.get("field")
+    actual = profile.get(field) if isinstance(field, str) else None
     if actual is None:
         return UNRESOLVED, line
     check = requirement.get("check")
@@ -188,20 +290,24 @@ def _check_requirement(requirement, profile, domain):
         return (None if actual in values else INELIGIBLE), line
     if check == "max":
         limit = requirement.get("value")
-        if not isinstance(limit, int) or isinstance(limit, bool):
+        if type(limit) is not int or type(actual) is not int:
             return UNRESOLVED, line
         return (None if actual <= limit else INELIGIBLE), line
     return UNRESOLVED, line
 
 
-def _evidence_problem(evidence, domain):
+def _domain_matches(host, domain):
+    return bool(host and (host == domain or host.endswith("." + domain)))
+
+
+def _evidence_problem(evidence, domain, allow_fallback=False):
     if not isinstance(evidence, dict):
         return "no quoted official evidence"
     problem = _url_problem(evidence.get("source_url"))
     if problem:
         return f"evidence {problem}"
     host = (urlsplit(evidence["source_url"]).hostname or "").lower()
-    if host != domain and not host.endswith("." + domain):
+    if not _domain_matches(host, domain) and not (allow_fallback and evidence.get("method") == "targeted_web"):
         return "evidence is not on the official domain"
     if not isinstance(evidence.get("quote"), str) or not evidence["quote"].strip():
         return "evidence has no quote"
@@ -213,15 +319,19 @@ def _evidence_problem(evidence, domain):
 def _evidence_fields(evidence):
     if not isinstance(evidence, dict):
         return {}
-    return {key: evidence[key] for key in EVIDENCE_KEYS if isinstance(evidence.get(key), str)}
+    return {key: evidence[key] for key in (*EVIDENCE_KEYS, "method") if isinstance(evidence.get(key), str)}
 
 
 def _url_problem(value):
     if not isinstance(value, str) or not value.strip():
         return "is missing"
-    parts = urlsplit(value)
-    if parts.scheme != "https" or not parts.netloc:
-        return "must be an https URL"
+    try:
+        parts = urlsplit(value)
+        if parts.scheme == "https" and parts.hostname and parts.username is None and parts.password is None:
+            return None
+    except ValueError:
+        pass
+    return "must be an https URL"
     return None
 
 
@@ -250,17 +360,22 @@ def _intake_label(intake):
         return "Rolling"
     season = intake.get("season")
     year = intake.get("year")
-    if season in SEASON_MONTH and isinstance(year, int):
+    if isinstance(season, str) and season in SEASON_MONTH and type(year) is int:
         return f"{season.title()} {year}"
     return "Unknown intake"
 
 
-def _is_priority(intake):
+def _is_priority(intake, today):
+    window = priority_intake(today)
     return (
         isinstance(intake, dict)
-        and intake.get("season") == PRIORITY_INTAKE["season"]
-        and intake.get("year") == PRIORITY_INTAKE["year"]
+        and intake.get("season") == window["season"]
+        and intake.get("year") == window["year"]
     )
+
+
+def _string_items(items):
+    return [item for item in items if isinstance(item, str)] if isinstance(items, list) else []
 
 
 def _score(signals, experience):
