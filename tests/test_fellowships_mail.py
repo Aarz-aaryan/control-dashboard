@@ -436,6 +436,14 @@ class ReplyOutcomeTests(MailTestCase):
             "updated_at": NOW.isoformat(),
         })
 
+    def test_a_newer_clear_reply_advances_a_manual_application(self):
+        fellowships_status.set_status(MARKED, fellowships_status.APPLIED, now=NOW)
+        report = fellowships_mail.run_intake(ReadOnlyInbox([reply(
+            received_at="2026-12-28T08:00:00+00:00", body=REPLY["offer"])]), now=LATER)
+        self.assertEqual(self.outcomes(report), ["replied"])
+        application = self.entry(self.payload(now=LATER))["application"]
+        self.assertEqual((application["status"], application["outcome"]), ("heard_back", "offer"))
+
     def test_a_reply_delivered_twice_is_not_reprocessed(self):
         fellowships_mail.run_intake(ReadOnlyInbox([reply(body=REPLY["interview"])]), now=NOW)
 

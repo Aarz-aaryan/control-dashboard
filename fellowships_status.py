@@ -24,7 +24,7 @@ MANUAL = "manual"
 EMAIL = "email"
 UNRECORDED = {"status": NOT_APPLIED, "source": None, "updated_at": None}
 
-_lock = threading.Lock()
+_lock = threading.RLock()
 
 
 def status_path(data_dir=None):
@@ -67,6 +67,34 @@ def set_status(opportunity_id, status, data_dir=None, now=None, source=MANUAL,
         entries[identifier] = entry
         _write(status_path(data_dir), entries)
     return entry
+
+
+def apply_mail(opportunity_id, status, receipt, *, outcome=None, data_dir=None, now=None):
+    """Apply a mail transition if it does not regress or supersede operator state."""
+    with _lock:
+        current = load_status(data_dir).get(opportunity_id, {})
+        prior = current.get("receipt", {})
+        state = current.get("status")
+        if status == APPLIED and state == HEARD_BACK:
+            return False
+        if prior and (prior["message_id"] == receipt["message_id"] or not
+                      _after(receipt["received_at"], prior["received_at"])):
+            return False
+        if current.get("source") == MANUAL and not (
+            state == APPLIED and status == HEARD_BACK and outcome in REPLY_OUTCOMES
+            and _after(receipt["received_at"], current["updated_at"])
+        ):
+            return False
+        set_status(opportunity_id, status, data_dir=data_dir, now=now, source=EMAIL,
+                   receipt=receipt, outcome=outcome)
+        return True
+
+
+def _after(candidate, previous):
+    try:
+        return datetime.fromisoformat(candidate) > datetime.fromisoformat(previous)
+    except (TypeError, ValueError):
+        return False
 
 
 def attach_status(payload, data_dir=None):

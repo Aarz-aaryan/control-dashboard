@@ -27,7 +27,6 @@ import fellowships_review
 import fellowships_status
 
 CHECKPOINT_FILE = "mail.json"
-EMAIL_SOURCE = fellowships_status.EMAIL
 
 RECEIPT_PHRASES = (
     "application received",
@@ -230,23 +229,11 @@ def _handle(message, items, moment, data_dir, classifier=None, scope=None):
         fellowships_review.hold(message, candidates, kind, suggestion=suggestion, data_dir=data_dir)
         return {"message_id": identifier, "outcome": "ambiguous", "opportunities": candidates}
     opportunity = candidates[0]
-    recorded = fellowships_status.load_status(data_dir).get(opportunity, {})
-    current_receipt = recorded.get("receipt", {})
-    if (recorded.get("source") == fellowships_status.MANUAL
-            or (scope is not None and (reply or recorded.get("status") == fellowships_status.APPLIED)
-                and current_receipt.get("received_at", "") > message["received_at"])):
-        return {"message_id": identifier, "outcome": "preserved", "opportunities": candidates}
-    if reply:
-        fellowships_status.set_status(
-            opportunity, fellowships_status.HEARD_BACK, data_dir=data_dir, now=moment,
-            source=EMAIL_SOURCE, receipt=_receipt(message), outcome=outcome)
-        return {"message_id": identifier, "outcome": "replied", "opportunities": candidates}
-    if recorded and recorded.get("status") == fellowships_status.HEARD_BACK:
-        return {"message_id": identifier, "outcome": "preserved", "opportunities": candidates}
-    fellowships_status.set_status(
-        opportunity, fellowships_status.APPLIED, data_dir=data_dir, now=moment,
-        source=EMAIL_SOURCE, receipt=_receipt(message))
-    return {"message_id": identifier, "outcome": "applied", "opportunities": candidates}
+    status = fellowships_status.HEARD_BACK if reply else fellowships_status.APPLIED
+    changed = fellowships_status.apply_mail(
+        opportunity, status, _receipt(message), data_dir=data_dir, now=moment, outcome=outcome)
+    result = ("replied" if reply else "applied") if changed else "preserved"
+    return {"message_id": identifier, "outcome": result, "opportunities": candidates}
 
 
 def _visible_items(now, data_dir):

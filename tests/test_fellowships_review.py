@@ -302,6 +302,13 @@ class LinkTests(ResolutionTests):
             "message_id": "m-1", "link": LINK, "received_at": RECEIVED})
         self.assertIsInstance(application["updated_at"], str)
 
+    def test_linking_a_receipt_does_not_downgrade_heard_back(self):
+        self.hold()
+        fellowships_status.set_status(MARKED, fellowships_status.HEARD_BACK, now=NOW)
+        self.send({"action": "link", "id": "m-1", "opportunity": MARKED})
+        application = self.entry(self.get(fellowships_api.SHORTLIST_PATH))["application"]
+        self.assertEqual(application["status"], "heard_back")
+
     def test_a_link_leaves_the_other_candidates_alone(self):
         self.hold()
 

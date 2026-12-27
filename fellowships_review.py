@@ -124,9 +124,9 @@ def link(message_id, opportunity, data_dir=None, now=None):
         else:
             status = None
         if status is not None:
-            fellowships_status.set_status(
-                opportunity, status, data_dir=data_dir, now=moment,
-                source=fellowships_status.EMAIL, receipt=_receipt(record), outcome=outcome)
+            fellowships_status.apply_mail(
+                opportunity, status, _receipt(record), data_dir=data_dir, now=moment,
+                outcome=outcome)
         record["state"] = LINKED
         record["opportunity"] = opportunity
         record["resolved_at"] = moment.isoformat()
