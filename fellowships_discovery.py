@@ -1,11 +1,4 @@
-"""Weekly discovery across the reused lead sources (ticket #8).
-
-One bounded pass reads three configured listing pages. Leads merge by program
-and intake, the next Summer intake comes first, later and rolling intakes stay
-visible, and date conflicts are flagged instead of presented as ready to
-apply. A repeat run never drops a tracked intake and never rewrites the
-operator's shortlist source.
-"""
+"""Read three public discovery sources and save leads for manual review."""
 from __future__ import annotations
 
 import argparse
@@ -14,670 +7,366 @@ import os
 import re
 import sys
 from datetime import date, datetime, timezone
+from html import unescape
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
-from urllib.request import Request, urlopen
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from urllib.parse import parse_qs, urljoin, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+from xml.etree import ElementTree
 
 import fellowships
 
 DISCOVERY_FILE = "discovery.json"
-USER_AGENT = "PiMonitor/1.0"
 TIMEOUT = 20
 MAX_BYTES = 2_000_000
-
-# A lead is unverified until a targeted web read quotes its own page. The
-# marking records provenance only; it never decides eligibility.
-OFFICIAL = "official"
-UNVERIFIED = "unverified"
-TARGETED_WEB = "targeted_web"
-ANSWERS_FILE = "answers.json"
-
-VOID = {
-    "area", "base", "br", "col", "embed", "hr", "img", "input",
-    "link", "meta", "param", "source", "track", "wbr",
-}
-FIELD_CLASSES = ("organisation", "term", "deadline")
-AVAILABILITY = ("open", "forthcoming", "rolling", "closed")
-
-# Only these three listing pages are ever fetched. The item class names the
-# listing card on that page; a page that changes shape yields no leads for the
-# source, which keeps the previous intakes instead of inventing new ones.
-#
-# These selectors were written against captured fixtures, not against live
-# pages. Each source therefore carries adapter_verified False, and the document
-# repeats that flag so no reader mistakes a synthetic selector for production
-# coverage.
+MAX_ITEMS = 100
 SOURCES = {
     "profellow": {
-        "name": "ProFellow",
-        "listing_url": "https://www.profellow.com/fellowships/",
-        "domain": "profellow.com",
-        "item_class": "fellowship",
-        "adapter_verified": False,
+        "name": "ProFellow", "domain": "profellow.com",
+        "listing_url": "https://www.profellow.com/fellowships/feed/",
     },
     "opportunity_desk": {
-        "name": "Opportunity Desk",
-        "listing_url": "https://www.opportunitydesk.org/category/fellowships/",
-        "domain": "opportunitydesk.org",
-        "item_class": "post",
-        "adapter_verified": False,
+        "name": "Opportunity Desk", "domain": "opportunitydesk.org",
+        "listing_url": "https://opportunitydesk.org/category/fellowships/feed/",
     },
     "pathways_to_science": {
-        "name": "PathwaysToScience",
-        "listing_url": "https://www.pathwaystoscience.org/programs.aspx",
-        "domain": "pathwaystoscience.org",
-        "item_class": "program",
-        "adapter_verified": False,
+        "name": "PathwaysToScience", "domain": "pathwaystoscience.org",
+        "listing_url": "https://www.pathwaystoscience.org/programs.aspx?"
+                       "d=GEN-_General%20Programs%20(All)&submit=y&sort=region",
     },
 }
-
-SEASON_PATTERN = re.compile(
-    r"\b(spring|summer|autumn|fall|winter)\s+(\d{4})\b", re.IGNORECASE
+SEASON = re.compile(r"\b(spring|summer|autumn|fall|winter)\s+(20\d{2})\b", re.I)
+ROLLING = re.compile(r"\brolling\b", re.I)
+MONTHS = "January February March April May June July August September October November December".split()
+DEADLINE = re.compile(
+    r"\bDeadline:\s*(\d{4}-\d{2}-\d{2}|(" + "|".join(MONTHS) + r") (\d{1,2}), (20\d{2}))\b",
+    re.I,
 )
-ROLLING_PATTERN = re.compile(r"\brolling\b", re.IGNORECASE)
-DEADLINE_PATTERN = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
-STATED_DEADLINE = re.compile(r"deadline", re.IGNORECASE)
-YEAR_TOKEN = re.compile(r"\b(?:19|20)\d{2}\b")
 
 
-def discover(fetch=None, previous=None, now=None, answers=None):
-    """Run one bounded pass and return the discovery document."""
-    now = now or datetime.now(timezone.utc)
-    today = now.date()
-    fetch = fetch or fetch_page
-    window = fellowships.priority_intake(today)
-
-    sources = {}
-    collected = []
-    for name, spec in SOURCES.items():
-        try:
-            page = fetch(spec["listing_url"])
-        except (OSError, ValueError) as error:
-            sources[name] = {
-                "name": spec["name"],
-                "adapter_verified": spec["adapter_verified"],
-                "status": "failed",
-                "error": str(error),
-                "found": 0,
-            }
-            continue
-        leads = leads_from_page(name, page)
-        if not leads:
-            sources[name] = {
-                "name": spec["name"],
-                "adapter_verified": spec["adapter_verified"],
-                "status": "empty",
-                "error": "no listing items found; the page shape may have changed",
-                "found": 0,
-            }
-            continue
-        sources[name] = {
-            "name": spec["name"],
-            "adapter_verified": spec["adapter_verified"],
-            "status": "ok",
-            "error": None,
-            "found": len(leads),
-        }
-        collected.extend(leads)
-
-    previous_leads = (previous or {}).get("leads") or []
-    previous_by_id = {
-        lead["id"]: lead
-        for lead in previous_leads
-        if isinstance(lead, dict) and isinstance(lead.get("id"), str)
-    }
-    leads = _settle(_merge(collected), previous_by_id, window, today, now)
-    if answers:
-        leads = [
-            mark_official_evidence(lead, answers.get(lead["id"]))
-            if lead["id"] in answers
-            else lead
-            for lead in leads
-        ]
-
-    counts = {name: 0 for name in AVAILABILITY + ("retained", "conflicts")}
-    for lead in leads:
-        if lead["availability"] in counts:
-            counts[lead["availability"]] += 1
-        if lead["retained"]:
-            counts["retained"] += 1
-        if lead["needs_review"]:
-            counts["conflicts"] += 1
-
-    return {
-        "status": _status(sources, leads),
-        "generated_at": now.isoformat(),
-        "priority_intake": window,
-        "sources": sources,
-        "counts": counts,
-        "conflicts": [lead["id"] for lead in leads if lead["needs_review"]],
-        "ready": [
-            lead["id"]
-            for lead in leads
-            if lead["availability"] in ("open", "rolling") and not lead["needs_review"]
-        ],
-        "leads": leads,
-    }
+def _on_source(url, domain):
+    try:
+        parts = urlsplit(url)
+        return (parts.scheme == "https" and parts.username is None and parts.password is None
+                and parts.port in (None, 443)
+                and parts.hostname in (domain, "www." + domain))
+    except ValueError:
+        return False
 
 
-def _status(sources, leads):
-    states = [entry["status"] for entry in sources.values()]
-    if all(state != "ok" for state in states):
-        return "failed"
-    if all(state == "ok" for state in states):
-        return "ok"
-    return "partial"
+class _SourceRedirect(HTTPRedirectHandler):
+    def __init__(self, domain):
+        self.domain = domain
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _on_source(newurl, self.domain):
+            raise ValueError("listing redirected outside its HTTPS source")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def fetch_page(url):
-    """Fetch one configured listing page over https. No other host is allowed."""
-    parts = urlsplit(url)
-    if parts.scheme != "https":
-        raise ValueError("discovery only fetches https listing pages")
-    host = parts.hostname or ""
-    allowed = [
-        host == spec["domain"] or host.endswith("." + spec["domain"])
-        for spec in SOURCES.values()
-    ]
-    if not any(allowed):
-        raise ValueError(f"discovery does not fetch {host or 'that host'}")
-    request = Request(url, headers={"User-Agent": USER_AGENT})
-    with urlopen(request, timeout=TIMEOUT) as response:
+    """Fetch a configured endpoint; do not follow links out of the source."""
+    source = next((item for item in SOURCES.values() if item["listing_url"] == url), None)
+    if source is None:
+        raise ValueError("not a configured discovery endpoint")
+    request = Request(url, headers={"User-Agent": "PiMonitor/1.0 (fellowship discovery)"})
+    with build_opener(_SourceRedirect(source["domain"])).open(request, timeout=TIMEOUT) as response:
         raw = response.read(MAX_BYTES + 1)
         charset = response.headers.get_content_charset() or "utf-8"
     if len(raw) > MAX_BYTES:
-        raise ValueError("listing page is larger than the discovery limit")
-    return raw.decode(charset, "replace")
+        raise ValueError("listing is larger than the discovery limit")
+    try:
+        return raw.decode(charset, "replace")
+    except LookupError as error:
+        raise ValueError("listing uses an unknown character encoding") from error
 
 
 def replay_fetch(directory):
-    """Read one captured page per source from a directory instead of the network."""
+    paths = {spec["listing_url"]: Path(directory) / f"{name}.html" for name, spec in SOURCES.items()}
 
     def fetch(url):
-        for name, spec in SOURCES.items():
-            if spec["listing_url"] == url:
-                with open(os.path.join(directory, f"{name}.html"), encoding="utf-8") as handle:
-                    return handle.read()
-        raise ValueError(f"no captured page for {url}")
+        return paths[url].read_text(encoding="utf-8")
 
     return fetch
 
 
-class _ListingParser(HTMLParser):
-    """Collect the text, links and labelled fields of each listing card only."""
+def _text(value):
+    return " ".join(value.split())
 
-    def __init__(self, item_class):
-        super().__init__(convert_charrefs=True)
-        self.item_class = item_class
-        self.items = []
-        self._stack = []
+
+def _rss(name, page):
+    if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", page, re.I):
+        raise ValueError("unsupported declaration in RSS")
+    channel = ElementTree.fromstring(page).find("channel")
+    if channel is None:
+        raise ValueError("expected an RSS channel")
+    for item in channel.findall("item")[:MAX_ITEMS]:
+        title = _text(unescape(item.findtext("title", "")))
+        url = item.findtext("link", "").strip()
+        if title and _on_source(url, SOURCES[name]["domain"]):
+            yield title, url, item.findtext("description", "")
+
+
+class _PathwaysResults(HTMLParser):
+    """Read organization headings and the first program hub link in each row."""
+
+    def __init__(self):
+        super().__init__()
+        self.rows = []
+        self.depth = 0
+        self.row_depth = None
+        self.field = None
 
     def handle_starttag(self, tag, attrs):
-        if tag in VOID:
+        attrs = dict(attrs)
+        if tag == "div":
+            self.depth += 1
+            if "progigert" in (attrs.get("class") or "").split():
+                self.rows.append({"organisation": [], "title": [], "href": ""})
+                self.row_depth = self.depth
+                self.field = None
+        if self.row_depth is None:
             return
-        values = dict(attrs)
-        classes = (values.get("class") or "").split()
-        record = None
-        if self.item_class in classes:
-            record = {"text": [], "links": [], "fields": {}}
-            self.items.append(record)
-        link = None
-        if tag == "a" and values.get("href"):
-            link = {"href": values["href"], "text": []}
-        field = None
-        for name in FIELD_CLASSES:
-            if name in classes:
-                field = {"name": name, "text": []}
-        self._stack.append({"tag": tag, "record": record, "link": link, "field": field})
+        if tag == "h2":
+            self.field = "organisation"
+        if tag == "a" and not self.rows[-1]["href"]:
+            self.rows[-1]["href"] = attrs.get("href") or ""
+            self.field = "title"
 
     def handle_endtag(self, tag):
-        if tag in VOID:
-            return
-        for index in range(len(self._stack) - 1, -1, -1):
-            if self._stack[index]["tag"] == tag:
-                for entry in self._stack[index:]:
-                    self._close(entry)
-                del self._stack[index:]
-                return
+        if tag in ("a", "h2"):
+            self.field = None
+        if tag == "div":
+            if self.row_depth == self.depth:
+                self.row_depth = None
+                self.field = None
+            self.depth = max(0, self.depth - 1)
 
     def handle_data(self, data):
-        for entry in self._stack:
-            if entry["record"] is not None:
-                entry["record"]["text"].append(data)
-            if entry["link"] is not None:
-                entry["link"]["text"].append(data)
-            if entry["field"] is not None:
-                entry["field"]["text"].append(data)
-
-    def _close(self, entry):
-        if entry["link"] is not None:
-            link = {"href": entry["link"]["href"], "text": _collapse(entry["link"]["text"])}
-            for open_entry in self._stack:
-                if open_entry["record"] is not None:
-                    open_entry["record"]["links"].append(link)
-        if entry["field"] is not None:
-            text = _collapse(entry["field"]["text"])
-            for open_entry in self._stack:
-                if open_entry["record"] is not None:
-                    open_entry["record"]["fields"].setdefault(entry["field"]["name"], text)
-                    break
+        if self.field:
+            self.rows[-1][self.field].append(data)
 
 
-def leads_from_page(name, page):
-    """Turn one listing page into leads. Unusable cards are skipped, not guessed."""
-    spec = SOURCES[name]
-    parser = _ListingParser(spec["item_class"])
+def _pathways(page):
+    parser = _PathwaysResults()
     parser.feed(page)
     parser.close()
-    leads = []
-    for item in parser.items:
-        program, official_url = _program_link(spec, item)
-        if not program or not official_url:
+    source = SOURCES["pathways_to_science"]
+    organisation = ""
+    for row in parser.rows:
+        heading = _text("".join(row["organisation"]))
+        if heading:
+            organisation = heading
+        title = _text("".join(row["title"]))
+        if not title or not row["href"]:
             continue
-        leads.append(_lead(name, program, official_url, item))
-    return leads
-
-
-def _program_link(spec, item):
-    for link in item["links"]:
-        url = urljoin(spec["listing_url"], link["href"])
-        if fellowships.url_problem(url):
+        url = urljoin(source["listing_url"], row["href"])
+        if not _on_source(url, source["domain"]):
             continue
-        host = urlsplit(url).hostname or ""
-        if host != spec["domain"] and not host.endswith("." + spec["domain"]):
-            continue
-        if not link["text"]:
-            continue
-        return link["text"], url
-    return None, None
+        parts = urlsplit(url)
+        if parts.path.lower() == "/programhub.aspx" and parse_qs(parts.query).get("sort"):
+            yield _lead("pathways_to_science", title, url, organisation=organisation)
 
 
-def _lead(name, program, official_url, item):
-    text = _collapse(" ".join(item["text"]))
-    fields = item["fields"]
-    organisation = _collapse(fields.get("organisation", ""))
-    intake = _intake(fields.get("term") or text)
-    deadline, stated = _deadline(fields.get("deadline") or text)
-    return {
-        "id": _lead_id(program, intake),
-        "program": program,
-        "program_key": _slug(program),
-        "organisation": organisation,
-        "organisation_key": _slug(organisation),
-        "source": name,
-        "sources": [name],
-        "official_url": official_url,
-        "intake": intake,
-        "deadline": deadline.isoformat() if deadline else None,
-        "conflicts": _conflicts(intake, deadline, stated),
-    }
-
-
-def _merge(collected):
-    merged = {}
-    for lead in collected:
-        key = (lead["organisation_key"], lead["program_key"], _intake_key(lead["intake"]))
-        existing = merged.get(key)
-        if existing is None:
-            merged[key] = dict(lead)
-            merged[key]["sources"] = list(lead["sources"])
-            continue
-        for source in lead["sources"]:
-            if source not in existing["sources"]:
-                existing["sources"].append(source)
-        if existing["deadline"] is None and lead["deadline"] is not None:
-            existing["deadline"] = lead["deadline"]
-            existing["conflicts"] = lead["conflicts"]
-        if not existing["organisation"] and lead["organisation"]:
-            existing["organisation"] = lead["organisation"]
-    return list(merged.values())
-
-
-def _settle(merged, previous_by_id, window, today, now):
-    stamp = now.isoformat()
-    settled = []
-    claimed = set()
-    for lead in merged:
-        entry = dict(lead)
-        previous = previous_by_id.get(entry["id"])
-        entry["first_seen"] = (previous or {}).get("first_seen") or stamp
-        entry["last_seen"] = stamp
-        entry["retained"] = False
-        entry["verification"] = _carried_verification(previous)
-        _derive(entry, window, today)
-        claimed.add(entry["id"])
-        settled.append(entry)
-    for lead_id, previous in previous_by_id.items():
-        if lead_id in claimed:
-            continue
-        kept = dict(previous)
-        kept["retained"] = True
-        kept.setdefault("sources", [])
-        kept["verification"] = _carried_verification(previous)
-        _derive(kept, window, today)
-        settled.append(kept)
-    settled.sort(key=_order)
-    return settled
-
-
-def _derive(lead, window, today):
-    intake = lead.get("intake")
-    lead["intake_key"] = _intake_key(intake)
-    lead["intake_label"] = fellowships.intake_label(intake)
-    lead["priority"] = _is_priority(intake, window)
-    lead["availability"] = _availability(intake, lead.get("deadline"), window, today)
-    lead["needs_review"] = bool(lead.get("conflicts"))
-    return lead
-
-
-def _availability(intake, deadline, window, today):
-    if isinstance(intake, dict) and intake.get("rolling"):
-        return "rolling"
-    if not deadline:
-        return "forthcoming"
-    try:
-        moment = date.fromisoformat(deadline)
-    except (TypeError, ValueError):
-        return "forthcoming"
-    if moment < today:
-        return "closed"
-    if _is_priority(intake, window) and moment.year == window["year"]:
-        return "open"
-    return "forthcoming"
-
-
-def _is_priority(intake, window):
-    return (
-        isinstance(intake, dict)
-        and not intake.get("rolling")
-        and intake.get("season") == window["season"]
-        and intake.get("year") == window["year"]
-    )
-
-
-def _order(lead):
-    if lead.get("priority"):
-        tier = 0
-    elif lead.get("availability") == "rolling":
-        tier = 2
-    elif lead.get("availability") == "closed":
-        tier = 3
-    elif lead.get("intake"):
-        tier = 1
-    else:
-        tier = 4
-    return (
-        tier,
-        not lead.get("deadline"),
-        lead.get("deadline") or "",
-        lead.get("program") or "",
-    )
-
-
-def _conflicts(intake, deadline, stated):
-    rolling = isinstance(intake, dict) and bool(intake.get("rolling"))
-    known = (
-        isinstance(intake, dict)
-        and intake.get("season") in fellowships.SEASON_MONTH
-        and isinstance(intake.get("year"), int)
-    )
-    problems = []
-    if not rolling and not known:
-        problems.append("intake is not stated on the listing")
-    if rolling:
-        return problems
-    if deadline is None:
-        problems.append(
-            "deadline is not in ISO YYYY-MM-DD form"
-            if stated
-            else "deadline is not stated on the listing"
-        )
-    elif known and deadline.year != intake["year"]:
-        problems.append("deadline falls outside the stated intake window")
-    return problems
-
-
-def _intake(text):
-    lowered = text or ""
-    if ROLLING_PATTERN.search(lowered):
-        return {"rolling": True}
-    match = SEASON_PATTERN.search(lowered)
-    if not match:
+def _deadline_hint(description):
+    # Only read a labelled date at the start of a description. Other dates can
+    # be publication dates, dates of work, or deadlines for different intakes.
+    match = DEADLINE.match(unescape(description).strip())
+    if match is None:
         return None
-    season = match.group(1).lower()
-    if season == "fall":
-        season = "autumn"
-    return {"season": season, "year": int(match.group(2))}
-
-
-def _deadline(text):
-    value = text or ""
-    stated = bool(STATED_DEADLINE.search(value))
-    match = DEADLINE_PATTERN.search(value)
-    if not match:
-        return None, stated
     try:
-        return date.fromisoformat(match.group(1)), stated
+        if not match[2]:
+            return date.fromisoformat(match[1]).isoformat()
+        return date(int(match[4]), MONTHS.index(match[2].title()) + 1, int(match[3])).isoformat()
     except ValueError:
-        return None, stated
+        return None
 
 
-def _intake_key(intake):
-    if not isinstance(intake, dict):
-        return "unknown"
-    if intake.get("rolling"):
-        return "rolling"
-    season = intake.get("season")
-    year = intake.get("year")
-    if season in fellowships.SEASON_MONTH and isinstance(year, int):
-        return f"{season}-{year}"
-    return "unknown"
-
-
-def _lead_id(program, intake):
-    return f"{_slug(program)}--{_intake_key(intake)}"
-
-
-def _slug(value):
-    text = YEAR_TOKEN.sub(" ", (value or "").lower())
-    return re.sub(r"[^a-z0-9]+", "-", text).strip("-") or "unknown"
-
-
-def _collapse(value):
-    if isinstance(value, list):
-        value = " ".join(value)
-    return re.sub(r"\s+", " ", value or "").strip()
-
-
-def _unverified(problem):
+def _lead(source, title, url, description="", organisation=""):
+    match = SEASON.search(title)
+    intake = None
+    key = "unknown"
+    if match:
+        season = match[1].lower().replace("fall", "autumn")
+        intake = {"season": season, "year": int(match[2])}
+        key = f"{season}-{match[2]}"
+        name = SEASON.sub(" ", title)
+    elif ROLLING.search(title):
+        intake = {"rolling": True}
+        key = "rolling"
+        name = ROLLING.sub(" ", title)
+    else:
+        name = title
+    program_key = re.sub(r"[^\w]+", "-", name.casefold()).strip("-")
     return {
-        "status": UNVERIFIED,
-        "method": None,
-        "source_url": None,
-        "quote": None,
-        "retrieved_at": None,
-        "host": None,
-        "problem": problem,
+        "id": f"{program_key}--{key}", "program": title, "program_key": program_key,
+        "organisation": organisation, "source": source, "sources": [source],
+        "source_urls": [url], "intake": intake, "intake_key": key,
+        "deadline": _deadline_hint(description), "conflicts": [],
     }
 
 
-def _carried_verification(previous):
-    record = (previous or {}).get("verification")
-    if isinstance(record, dict) and record.get("status") in (OFFICIAL, UNVERIFIED):
-        return dict(record)
-    return _unverified("no targeted web answer for this lead")
+def _combine(entry, other):
+    for key in ("sources", "source_urls"):
+        entry[key] = list(dict.fromkeys(entry.get(key, []) + other.get(key, [])))
+    if not entry["organisation"]:
+        entry["organisation"] = other.get("organisation", "")
+    if not entry["deadline"]:
+        entry["deadline"] = other.get("deadline")
+    elif other.get("deadline") and entry["deadline"] != other["deadline"]:
+        entry["conflicts"] = ["listing deadlines disagree"]
 
 
-def mark_official_evidence(lead, answer):
-    """Mark one targeted web answer as provenance for one lead.
+def discover(fetch=None, previous=None, now=None):
+    """Return one discovery document without changing private files."""
+    now = now or datetime.now(timezone.utc)
+    today = now.date()
+    fetch = fetch or fetch_page
+    window = fellowships.priority_intake(today)
+    stamp = now.isoformat()
+    previous = previous or {}
+    sources, merged = {}, {}
+    roundups = previous.get("roundups", [])
+    for name, spec in SOURCES.items():
+        try:
+            page = fetch(spec["listing_url"])
+            if name == "pathways_to_science":
+                items = list(_pathways(page))[:MAX_ITEMS]
+            elif name == "opportunity_desk":
+                items = [_lead(name, *row) for row in _rss(name, page)]
+            else:
+                items = [{"title": title, "url": url, "source": name} for title, url, _ in _rss(name, page)]
+        except (OSError, ValueError, ElementTree.ParseError) as error:
+            sources[name] = {"name": spec["name"], "status": "failed", "error": str(error), "found": 0}
+            continue
+        sources[name] = {"name": spec["name"], "status": "ok" if items else "empty",
+                         "error": None if items else "no usable listing items found", "found": len(items)}
+        if name == "profellow":
+            if items:
+                roundups = items
+        else:
+            for entry in items:
+                if entry["id"] in merged:
+                    _combine(merged[entry["id"]], entry)
+                else:
+                    merged[entry["id"]] = entry
 
-    The answer must quote an https page on the lead's own host. Anything else
-    stays unverified. This records where a claim came from; it never decides
-    eligibility and never reads eligibility out of lead text.
-    """
-    marked = dict(lead)
-    host = (urlsplit(lead.get("official_url") or "").hostname or "").lower()
-    if not isinstance(answer, dict):
-        marked["verification"] = _unverified("no targeted web answer for this lead")
-        return marked
-    if not host:
-        marked["verification"] = _unverified("lead has no official URL")
-        return marked
-    problem = fellowships.evidence_problem(answer, host)
-    if problem:
-        marked["verification"] = _unverified(problem)
-        return marked
-    marked["verification"] = {
-        "status": OFFICIAL,
-        "method": TARGETED_WEB,
-        "source_url": answer["source_url"],
-        "quote": answer["quote"],
-        "retrieved_at": answer["retrieved_at"],
-        "host": host,
-        "problem": None,
-    }
-    return marked
+    for old in previous.get("leads", []):
+        current = merged.get(old["id"])
+        if current is None:
+            merged[old["id"]] = dict(old, retained=True)
+        else:
+            # Keep attribution through source outages, but don't use stale hints
+            # to contradict a source that has republished a new deadline.
+            for key in ("sources", "source_urls"):
+                current[key] = list(dict.fromkeys(old.get(key, []) + current[key]))
+            current["first_seen"] = old.get("first_seen") or stamp
 
-
-def load_answers(path=None, data_dir=None):
-    """Read targeted web answers keyed by lead id. Nothing is guessed."""
-    if path is None:
-        candidate = os.path.join(_data_dir(data_dir), ANSWERS_FILE)
-        if not os.path.isfile(candidate):
-            return {}
-        path = candidate
-    with open(path, encoding="utf-8") as handle:
-        payload = json.load(handle)
-    if isinstance(payload, list):
-        keyed = {}
-        for entry in payload:
-            if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
-                raise ValueError("every answer needs a string id")
-            keyed[entry["id"]] = entry
-        return keyed
-    if not isinstance(payload, dict):
-        raise ValueError("answers must be an object keyed by lead id")
-    return payload
-
-
-def _document_failure(status, message):
+    counts = dict.fromkeys(("open", "forthcoming", "rolling", "closed", "retained", "conflicts"), 0)
+    for lead in merged.values():
+        if not lead.get("retained"):
+            lead.update(retained=False, last_seen=stamp)
+            lead.setdefault("first_seen", stamp)
+        intake = lead.get("intake") or {}
+        deadline = lead.get("deadline")
+        if deadline and deadline < today.isoformat():
+            availability = "closed"
+        elif intake.get("rolling"):
+            availability = "rolling"
+        else:
+            availability = "forthcoming"
+        problems = list(lead.get("conflicts", []))
+        if not intake and "intake is not stated on the listing" not in problems:
+            problems.append("intake is not stated on the listing")
+        if not deadline and not intake.get("rolling") and not any("deadline" in item for item in problems):
+            problems.append("deadline is not stated or could not be parsed")
+        lead.update(availability=availability, intake_label=fellowships.intake_label(intake),
+                    priority=intake == window, conflicts=problems, needs_review=bool(problems))
+        counts[availability] += 1
+        counts["retained"] += lead["retained"]
+        counts["conflicts"] += lead["needs_review"]
+    leads = sorted(merged.values(), key=lambda lead: (
+        not lead["priority"], lead["availability"] == "closed", not lead.get("intake"),
+        lead["availability"] == "rolling", lead.get("deadline") or "9999", lead["id"],
+    ))
+    ok = sum(source["status"] == "ok" for source in sources.values())
     return {
-        "status": status,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "priority_intake": None,
-        "sources": {},
-        "counts": None,
-        "conflicts": [],
-        "ready": [],
-        "leads": [],
-        "message": message,
+        "status": "ok" if ok == len(SOURCES) else "partial" if ok else "failed",
+        "generated_at": stamp, "priority_intake": window, "sources": sources,
+        "counts": counts, "conflicts": [lead["id"] for lead in leads if lead["needs_review"]],
+        "ready": [], "leads": leads, "roundups": roundups,
     }
 
 
-def load_discovery_document(data_dir=None):
-    """Read the saved discovery document for the dashboard.
-
-    This never fetches a page. The pass runs weekly on its own; a dashboard
-    request only reads what the last pass wrote, and fails closed when nothing
-    is on file or the file is unreadable.
-    """
-    try:
-        document = load_discovery(data_dir)
-    except (OSError, ValueError) as error:
-        return _document_failure("invalid", f"Discovery document is unreadable: {error}")
-    if document is None:
-        return _document_failure(
-            "unconfigured",
-            f"Discovery pass is not configured. Run fellowships_discovery.py to "
-            f"write {DISCOVERY_FILE} in the private data directory.",
-        )
-    if not isinstance(document, dict) or not isinstance(document.get("leads"), list):
-        return _document_failure(
-            "invalid", "Discovery document is malformed: it has no lead list."
-        )
-    return document
+def _data_dir(data_dir):
+    return Path(data_dir or os.environ.get(fellowships.DATA_DIR_ENV) or fellowships.DEFAULT_DATA_DIR).expanduser()
 
 
 def load_discovery(data_dir=None):
-    """Read the previous discovery document. A corrupt file stops the run."""
-    path = os.path.join(_data_dir(data_dir), DISCOVERY_FILE)
-    if not os.path.isfile(path):
+    path = _data_dir(data_dir) / DISCOVERY_FILE
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return None
-    with open(path, encoding="utf-8") as handle:
-        return json.load(handle)
+    if (not isinstance(document, dict) or not isinstance(document.get("leads"), list)
+            or any(not isinstance(lead, dict) or not isinstance(lead.get("id"), str)
+                   for lead in document["leads"])):
+        raise ValueError("expected a discovery document with identifiable leads")
+    return document
+
+
+def load_discovery_document(data_dir=None):
+    """Read the last saved pass without a network request."""
+    try:
+        document = load_discovery(data_dir)
+    except (OSError, ValueError) as error:
+        status, message = "invalid", f"Discovery document is unreadable: {error}"
+    else:
+        if document is not None:
+            return document
+        status, message = "unconfigured", "Run fellowships_discovery.py to save a discovery pass."
+    return {"status": status, "message": message, "generated_at": datetime.now(timezone.utc).isoformat(),
+            "priority_intake": None, "sources": {}, "counts": None, "conflicts": [],
+            "ready": [], "leads": [], "roundups": []}
 
 
 def save_discovery(document, data_dir=None):
-    """Write the discovery document atomically, leaving operator state alone."""
     directory = _data_dir(data_dir)
-    os.makedirs(directory, exist_ok=True)
-    path = os.path.join(directory, DISCOVERY_FILE)
-    tmp = path + f".tmp.{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(document, handle, indent=2)
-        handle.write("\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp, path)
-    return path
-
-
-def _data_dir(data_dir=None):
-    return os.path.expanduser(
-        data_dir or os.environ.get(fellowships.DATA_DIR_ENV) or fellowships.DEFAULT_DATA_DIR
-    )
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / DISCOVERY_FILE
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as handle:
+        temp = Path(handle.name)
+        try:
+            json.dump(document, handle, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+            handle.close()
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+    return str(path)
 
 
 def main(argv=None):
-    """Run one discovery pass. Print exactly one JSON document on stdout."""
     parser = argparse.ArgumentParser(description="Run one bounded weekly discovery pass.")
-    parser.add_argument("--data-dir", default=None)
-    parser.add_argument(
-        "--replay",
-        default=None,
-        help="Read captured pages from this directory instead of the network.",
-    )
+    parser.add_argument("--data-dir")
+    parser.add_argument("--replay", help="Read captures from this directory instead of the network.")
     parser.add_argument("--dry-run", action="store_true", help="Print without writing.")
-    parser.add_argument(
-        "--answers",
-        default=None,
-        help=f"Read targeted web answers from this file, or {ANSWERS_FILE} in the data directory.",
-    )
     args = parser.parse_args(argv)
-
     try:
-        previous = load_discovery(args.data_dir)
-    except ValueError as error:
-        print(f"discovery: previous document is unreadable: {error}", file=sys.stderr)
-        return 2
-
-    try:
-        answers = load_answers(args.answers, args.data_dir)
+        document = discover(fetch=replay_fetch(args.replay) if args.replay else None,
+                            previous=load_discovery(args.data_dir))
+        if not args.dry_run:
+            save_discovery(document, args.data_dir)
     except (OSError, ValueError) as error:
-        print(f"discovery: answers are unreadable: {error}", file=sys.stderr)
+        print(f"discovery: {error}", file=sys.stderr)
         return 2
-
-    fetch = replay_fetch(args.replay) if args.replay else fetch_page
-    document = discover(fetch=fetch, previous=previous, answers=answers)
     for name, entry in document["sources"].items():
-        detail = entry["error"] or f"{entry['found']} leads"
+        detail = entry["error"] or f"{entry['found']} items"
         print(f"discovery: {name} {entry['status']}: {detail}", file=sys.stderr)
-    if answers:
-        marked = [
-            lead
-            for lead in document["leads"]
-            if (lead.get("verification") or {}).get("status") == OFFICIAL
-        ]
-        print(
-            f"discovery: {len(marked)} official marking(s) from {len(answers)} answer(s)",
-            file=sys.stderr,
-        )
-    if not args.dry_run:
-        save_discovery(document, args.data_dir)
-        print(f"discovery: wrote {DISCOVERY_FILE} to {_data_dir(args.data_dir)}", file=sys.stderr)
-
-    json.dump(document, sys.stdout, indent=2)
-    sys.stdout.write("\n")
+    print(json.dumps(document, indent=2))
     return 1 if document["status"] == "failed" else 0
 
 
