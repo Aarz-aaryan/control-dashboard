@@ -156,18 +156,19 @@ def _round_key(record):
     return url.netloc.lower(), url.path.rstrip("/"), url.query, intake
 
 
-def _review_stamp(record, now):
+def _review_stamp(record, now, *, allow_stale=False):
     try:
         stamp = datetime.fromisoformat(record["reviewed_at"])
-        if stamp.tzinfo is not None and now - REVIEW_MAX_AGE <= stamp <= now + timedelta(hours=1):
+        if (stamp.tzinfo is not None and stamp <= now + timedelta(hours=1)
+                and (allow_stale or stamp >= now - REVIEW_MAX_AGE)):
             return stamp
     except (TypeError, ValueError, KeyError):
         pass
     return None
 
 
-def _review_problem(record, domain, now):
-    if not _review_stamp(record, now):
+def _review_problem(record, domain, now, *, closed):
+    if not _review_stamp(record, now, allow_stale=closed):
         return "Review date is stale, missing, or invalid."
     links = record.get("lead_urls")
     if not isinstance(links, list) or not links or any(_url_problem(url) for url in links):
@@ -191,8 +192,17 @@ def _classify(record, profile, experience, now, is_review):
         return INELIGIBLE, {"id": record["id"], "reason": "Not a paid placement."}
     if record["research"] is not True:
         return INELIGIBLE, {"id": record["id"], "reason": "Not a research placement."}
+    deadline = _deadline(record)
+    deadline_timezone = record.get("deadline_timezone")
+    try:
+        tz = ZoneInfo(deadline_timezone) if deadline_timezone else timezone.utc
+    except (ValueError, TypeError, ZoneInfoNotFoundError):
+        return UNRESOLVED, {"id": record["id"], "reason": "Invalid deadline timezone."}
+    window = record.get("application_window") or "unknown"
+    if deadline is not None and deadline < now.astimezone(tz).date():
+        window = "closed"
     domain = record["official_domain"].lower()
-    if is_review and (problem := _review_problem(record, domain, now)):
+    if is_review and (problem := _review_problem(record, domain, now, closed=window == "closed")):
         return UNRESOLVED, {"id": record["id"], "reason": problem}
     paid_problem = _evidence_problem(record.get("paid_evidence"), domain)
     if paid_problem:
@@ -211,15 +221,6 @@ def _classify(record, profile, experience, now, is_review):
         eligibility.append(line)
     if unresolved:
         return UNRESOLVED, {"id": record["id"], "reason": unresolved}
-    deadline = _deadline(record)
-    deadline_timezone = record.get("deadline_timezone")
-    try:
-        tz = ZoneInfo(deadline_timezone) if deadline_timezone else timezone.utc
-    except (ValueError, TypeError, ZoneInfoNotFoundError):
-        return UNRESOLVED, {"id": record["id"], "reason": "Invalid deadline timezone."}
-    window = record.get("application_window") or "unknown"
-    if deadline is not None and deadline < now.astimezone(tz).date():
-        window = "closed"
     intake = record.get("intake")
     date_conflict = record.get("date_conflict")
     signals = _string_items(record.get("experience_signals"))

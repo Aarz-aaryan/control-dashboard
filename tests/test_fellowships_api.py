@@ -145,8 +145,12 @@ class FellowshipsRouteTests(unittest.TestCase):
                            intake={"season": "autumn", "year": 2027})
         unmarked = dict(reviewed, id="unmarked", official_url="https://research.example.org/unmarked/2027",
                         requirements=[dict(fallback, evidence=dict(fallback["evidence"], method="official"))])
+        archived = dict(reviewed, id="archived", application_window="closed",
+                        reviewed_at=NOW.replace(year=2025).isoformat(),
+                        official_url="https://research.example.org/archived/2027")
+        fellowships_status.set_status("archived", fellowships_status.APPLIED, data_dir=data_dir, now=NOW)
         with open(os.path.join(data_dir, "reviewed.json"), "w", encoding="utf-8") as handle:
-            json.dump({"opportunities": [reviewed, unconfirmed, duplicate, forthcoming, unmarked]}, handle)
+            json.dump({"opportunities": [reviewed, unconfirmed, duplicate, forthcoming, unmarked, archived]}, handle)
 
         handler = FakeHandler()
         with mock.patch.dict(os.environ, {fellowships.DATA_DIR_ENV: data_dir}):
@@ -157,6 +161,7 @@ class FellowshipsRouteTests(unittest.TestCase):
         self.assertNotIn("alternate-id", entries)
         self.assertNotIn("unconfirmed", entries)
         self.assertNotIn("unmarked", entries)
+        self.assertEqual([item["id"] for item in payload["closed"]], ["archived"])
         self.assertIn(entries["future"], payload["later"])
         self.assertFalse(entries["future"]["ready_to_apply"])
         card = entries["riverside-2027"]
