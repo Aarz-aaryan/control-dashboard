@@ -97,13 +97,14 @@ class ProtonInbox:
         self.page_limit = min(max(int(page_limit), 1), PAGE_LIMIT)
         self.page_cap = min(max(int(page_cap), 1), PAGE_CAP)
 
-    def newest(self):
-        """Return (id, received_at) of the newest message, or None for an empty label."""
-        batch = self.client.list_messages(label=self.label, limit=1, page=0)
-        if not batch:
+    def anchor(self):
+        """Return the latest second and its known IDs without reading any bodies."""
+        first = self.client.list_messages(label=self.label, limit=self.page_limit, page=0)
+        if not first:
             return None
-        summary = batch[0]
-        return summary.id, arrival(summary.time)
+        latest = max(summary.time for summary in first)
+        return arrival(latest), {summary.id for summary in self._scan(latest, first=first)
+                                 if summary.time == latest}
 
     def fetch_messages(self, since=None):
         """Return the messages after the cursor, oldest first.
@@ -147,11 +148,12 @@ class ProtonInbox:
                 return sorted(rows, key=lambda row: (row["received_at"], row["id"]))
         raise ScanError("Proton history reached the page cap; lookup is incomplete")
 
-    def _scan(self, since):
+    def _scan(self, since, first=None):
         seen = set()
         found = []
         for page in range(self.page_cap):
-            batch = self.client.list_messages(label=self.label, limit=self.page_limit, page=page)
+            batch = (first if page == 0 and first is not None else
+                     self.client.list_messages(label=self.label, limit=self.page_limit, page=page))
             signature = tuple(summary.id for summary in batch)
             if signature in seen:
                 raise ScanError("Proton handed back repeated page " + str(page)
@@ -223,10 +225,11 @@ def main(argv=None, *, open_client=None, now=None, out=None, err=None):
         adapter = ProtonInbox(opener(session), label=label)
         checkpoint = fellowships_mail.load_checkpoint(args.data_dir)
         if checkpoint["cursor"] is None:
-            anchor = adapter.newest()
+            anchor = adapter.anchor()
             if anchor is not None:
-                fellowships_mail.seed_checkpoint(anchor[1], anchor[0], args.data_dir)
-                document = {"seeded": True, "cursor": anchor[1], "results": []}
+                cursor, known_ids = anchor
+                fellowships_mail.seed_checkpoint(cursor, data_dir=args.data_dir, known_ids=known_ids)
+                document = {"seeded": True, "cursor": cursor, "results": []}
                 json.dump(document, report, indent=2, sort_keys=True)
                 report.write("\n")
                 return 0

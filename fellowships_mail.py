@@ -126,26 +126,27 @@ def load_checkpoint(data_dir=None):
         return _checkpoint(json.load(handle))
 
 
-def seed_checkpoint(cursor, message_id=None, data_dir=None):
+def seed_checkpoint(cursor, message_id=None, data_dir=None, *, known_ids=()):
     """Start the checkpoint at one known point so the first run reads only new mail.
 
-    The anchor message is recorded as skipped: it waited in the mailbox before the
-    intake started, so it must never move a status. An empty label has no anchor
+    Known IDs in the anchor second are recorded as skipped. They must not move
+    a status during polling. An empty label has no anchor
     message, so it records the start watermark alone: the cursor is then a whole
     UTC second, and an arrival in that same second still comes back next time.
     Later runs read from the cursor on. An existing cursor is never overwritten.
     """
     if not isinstance(cursor, str) or not cursor.strip():
         raise ValueError("a checkpoint cursor must be a timestamp")
-    if message_id is not None and (not isinstance(message_id, str) or not message_id.strip()):
+    anchors = tuple(known_ids) + (() if message_id is None else (message_id,))
+    if any(not isinstance(identifier, str) or not identifier.strip() for identifier in anchors):
         raise ValueError("a checkpoint must name its anchor message")
     with intake_lock(data_dir):
         current = load_checkpoint(data_dir)
         if current["cursor"] is not None:
             return current
         messages = current["messages"]
-        if message_id is not None:
-            messages.setdefault(message_id, {"received_at": cursor, "outcome": "skipped"})
+        for identifier in anchors:
+            messages.setdefault(identifier, {"received_at": cursor, "outcome": "skipped"})
         seeded = {"cursor": cursor, "messages": messages}
         _write(checkpoint_path(data_dir), seeded)
         return seeded
