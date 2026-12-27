@@ -165,6 +165,70 @@ class PageBlocks(HTMLParser):
             self.parts.append(data)
 
 
+class PromotionBlocks(PageBlocks):
+    """Mark unconsumed or ambiguous HTML ineligible for promotion, not for drafts."""
+
+    containers = {'main', 'section', 'article', 'div', 'header', 'footer'}
+    inline = {'span', 'em', 'strong', 'b', 'i', 'small'}
+    text_tags = PageBlocks.headings | {'p', 'li', 'a'}
+    metadata = {'meta', 'link', 'title'}
+
+    def __init__(self, url):
+        super().__init__(url)
+        self.stack = []
+        self.covered = True
+
+    def handle_starttag(self, tag, attrs):
+        if self.covered:
+            parent = self.stack[-1] if self.stack else None
+            keys = {key for key, _ in attrs}
+            allowed = {'id', 'class', 'lang', 'dir'} | ({'href'} if tag == 'a' else set())
+            parents = {
+                'html': {None}, 'head': {'html'}, 'body': {'html', None},
+                'main': {'body', None, 'div'}, 'a': self.containers | {'p', 'li'},
+                'li': {'ul', 'ol'},
+            }
+            if tag in self.metadata:
+                valid = parent == 'head'
+            elif tag in parents:
+                valid = parent in parents[tag]
+            elif tag in self.containers:
+                valid = parent in self.containers | {'body', None}
+            elif tag in self.headings | {'p', 'ul', 'ol'}:
+                valid = parent in self.containers
+            elif tag in self.inline:
+                valid = parent in self.inline | self.text_tags
+            else:
+                valid = False
+            self.covered = (valid and len(keys) == len(attrs) and len(self.stack) < 32
+                            and (tag in {'link', 'meta'} or keys <= allowed))
+            if self.covered and tag not in self.void:
+                self.stack.append(tag)
+        super().handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        if self.covered:
+            if not self.stack or self.stack[-1] != tag:
+                self.covered = False
+            else:
+                self.stack.pop()
+        super().handle_endtag(tag)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in self.void:
+            self.covered = False
+            self.handle_endtag(tag)
+
+    def handle_data(self, data):
+        if self.covered and data.strip():
+            if self.stack and self.stack[-1] == 'title':
+                pass
+            elif not self.active or not self.stack or self.stack[-1] not in self.text_tags | self.inline:
+                self.covered = False
+        super().handle_data(data)
+
+
 OPENLAB_INTAKE = {'season': 'summer', 'year': 2027}
 OPENLAB_DEGREE = ('You are a Bachelor’s or Master’s student (not a PhD candidate) with a strong computing '
                   'profile and you have completed at least 6 semesters (3 academic years) of full-time '
@@ -351,7 +415,7 @@ HTML_FIT = {
 def html_requirement(line):
     if rule := requirement(line):
         return rule
-    if match := re.fullmatch(r'Applicants must be citizens of ([A-Z]{2}(?: (?:or )?[A-Z]{2}|, [A-Z]{2})*)\.', line):
+    if match := re.fullmatch(r'Applicants must be citizens of ([A-Z]{2}(?:, [A-Z]{2})*(?:,? or [A-Z]{2})?)\.', line):
         return {'label': line, 'field': 'citizenship', 'check': 'in', 'values': re.findall(r'[A-Z]{2}', match[1])}
     if match := re.fullmatch(r'Applicants must graduate by (20[0-9]{2})\.', line):
         return {'label': line, 'field': 'graduation_year', 'check': 'max', 'value': int(match[1])}
@@ -445,7 +509,7 @@ def html_candidate(lead, url, stamp, blocks, claims, draft, proposal):
 def html_draft(lead, url, text, stamp, argv):
     if len(text.encode('utf-8')) > HTML_LIMIT:
         return None
-    parser = PageBlocks(url)
+    parser = PromotionBlocks(url)
     try:
         parser.feed(text)
         parser.close()
@@ -492,7 +556,10 @@ def html_draft(lead, url, text, stamp, argv):
     grounded['eligibility_heading'] = evidence(url, blocks[start]['quote'], stamp)
     grounded['eligibility'] = [evidence(url, blocks[i]['quote'], stamp) for i in rules]
     draft = {'id': lead['id'], 'status': 'unverified', 'evidence': grounded}
-    return draft, html_candidate(lead, url, stamp, blocks, claims, draft, result.get('rules'))
+    record = None
+    if parser.covered and not parser.stack and 'rules' in result:
+        record = html_candidate(lead, url, stamp, blocks, claims, draft, result['rules'])
+    return draft, record
 
 
 def page_lines(text):

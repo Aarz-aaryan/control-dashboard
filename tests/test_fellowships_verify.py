@@ -171,6 +171,47 @@ class WeeklyVerification(unittest.TestCase):
         self.put('profile.json', {'citizenship': 'UK', 'graduation_year': 2029})
         self.assertEqual(self.shortlist()['counts']['ineligible'], 1)
 
+    def test_html_promotion_holds_uncovered_or_contradictory_page_content(self):
+        self.setup_organizer_html()
+        self.assertEqual(self.run_weekly(mode='html-proposal').returncode, 0)
+        self.assertEqual(len(self.shortlist()['open']), 1)
+        for name, old, new in (
+            ('uncovered rule', '</ul>', '<li>Applicants must be at least 21.</li></ul>'),
+            ('outside section', '</main>', '<p>Only doctoral students may apply.</p></main>'),
+            ('outside main', '</main>', '</main><p>Only doctoral students may apply.</p>'),
+            ('conflicting window', '</main>', '<p>Applications are closed.</p></main>'),
+            ('conditional paid', '</main>', '<p>Some candidates will not receive pay.</p></main>'),
+            ('hidden rule', '</ul>', '<li hidden>Applicants must be at least 21.</li></ul>'),
+            ('dropped sidebar', '</main>', '<aside>Applicants from the UK are not eligible.</aside></main>'),
+            ('split negation', '<p>This is', '<div>It is not true that<p>This is'),
+            ('wrong year', '</main>', '<p>Intake: Summer 2028</p></main>'),
+            ('unsupported exception', '</ul>', '<li>Unless otherwise stated in our FAQ.</li></ul>'),
+            ('malformed list', '</li>', ''),
+        ):
+            with self.subTest(name=name):
+                result = self.run_weekly(mode='html-proposal', pages={self.url: self.page.replace(old, new, 1)})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {'verified': 0, 'held': 1})
+                self.assertEqual(self.shortlist()['open'], [])
+
+    def test_html_cannot_promote_negated_or_mistranslated_exact_quotes(self):
+        self.setup_organizer_html()
+        for page, mode in (
+            (self.page.replace('This is a paid research internship.', 'This is not a paid research internship.'),
+             'html-proposal'),
+            (self.page.replace('Applications are open.', 'Applications are not open.'), 'html-proposal'),
+            (self.page.replace('Applicants must be citizens of', 'Applicants must not be citizens of'),
+             'html-proposal'),
+            (self.page, 'html-proposal-omit'),
+            (self.page, 'html-proposal-reinterpret'),
+            (self.page, 'html-proposal-private-key'),
+        ):
+            with self.subTest(mode=mode, page=page):
+                result = self.run_weekly(mode=mode, pages={self.url: page})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {'verified': 0, 'held': 1})
+                self.assertEqual(self.shortlist()['open'], [])
+
     def test_weekly_seeds_approved_openlab_then_reverifies_during_aggregator_outage(self):
         self.directory = self.directory / 'fresh'
         self.directory.mkdir()
