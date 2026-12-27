@@ -260,7 +260,9 @@ The private data directory is never committed. The shortlist and status controls
 |------|----------|
 | `source.json` | Operator capture of official pages: paid/research flags, intake, deadline, application link, quoted requirements. |
 | `profile.json` | Applicant citizenship, graduation year, availability and experience signals. |
-| `reviewed.json` | Reviewed intake records. The shortlist can use these records without `source.json`. |
+| `reviewed.json` | Operator-reviewed intake records. Take precedence over generated evidence. |
+| `verification-approvals.json` | Exact public page URLs approved per discovery lead for optional weekly verification. |
+| `generated-evidence.json` | Private evidence from the weekly verifier. The shortlist compares it with the local profile. |
 | `status.json` | Application status per opportunity id: `not_applied`, `applied` or `heard_back`, with its source and update time. A matched email also keeps its message id, link and arrival time. |
 
 Each visible card carries three controls: Not applied, Applied and Heard back. A

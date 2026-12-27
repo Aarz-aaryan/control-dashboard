@@ -1,3 +1,5 @@
+from http.client import HTTPResponse, HTTPSConnection
+import io
 import json
 import os
 from pathlib import Path
@@ -5,8 +7,36 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 from fellowships import load_shortlist
+from fellowships_verify import fetch_page
+
+
+class ApprovedTransport(unittest.TestCase):
+    def test_redirect_is_not_followed_even_on_same_host(self):
+        sock = Mock()
+        sock.makefile.return_value = io.BytesIO(
+            b'HTTP/1.1 302 Found\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n')
+        response = HTTPResponse(sock)
+        response.begin()
+        with patch.object(HTTPSConnection, 'request') as request, patch.object(
+                HTTPSConnection, 'getresponse', return_value=response):
+            with self.assertRaises(HTTPError) as stopped:
+                fetch_page('https://organizer.example/approved?q=1')
+            stopped.exception.close()
+            self.assertEqual(stopped.exception.code, 302)
+            self.assertEqual(request.call_count, 1)
+            self.assertEqual(request.call_args.args[:2], ('GET', '/approved?q=1'))
+
+    def test_private_dns_answer_is_rejected_before_connect(self):
+        import socket
+        answer = (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.1', 443))
+        with patch('socket.getaddrinfo', return_value=[answer]), patch('socket.socket') as connect:
+            with self.assertRaises(ValueError):
+                fetch_page('https://organizer.example/approved')
+            connect.assert_not_called()
 
 
 class WeeklyVerification(unittest.TestCase):
@@ -59,6 +89,47 @@ class WeeklyVerification(unittest.TestCase):
         self.assertEqual((self.directory / 'generated-evidence.json').stat().st_mode & 0o777, 0o600)
         self.put('profile.json', {'citizenship': 'FR'})
         self.assertEqual(self.shortlist()['counts']['ineligible'], 1)
+
+    def test_omitted_quote_does_not_promote_or_refresh_previous_evidence(self):
+        path = self.directory / 'generated-evidence.json'
+        result = self.run_weekly(mode='omit')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.shortlist()['open'], [])
+        self.assertEqual(self.run_weekly().returncode, 0)
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        self.assertEqual(self.run_weekly(mode='omit').returncode, 2)
+        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
+        self.assertEqual(self.run_weekly(pages={}).returncode, 2)
+        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
+
+    def test_conflicting_unknown_or_unapproved_evidence_is_held(self):
+        for page in (self.page + 'Citizenship: FR\n', self.page + 'Enrollment: current students only\n',
+                     self.page.replace('Citizenship: UK, IE\n', '')):
+            with self.subTest(page=page):
+                self.assertEqual(self.run_weekly().returncode, 0)
+                result = self.run_weekly(pages={self.url: page})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {'verified': 0, 'held': 1})
+                self.assertEqual(self.shortlist()['open'], [])
+        self.put('verification-approvals.json', {})
+        self.assertEqual(self.run_weekly(pages={}).returncode, 0)
+        self.assertEqual(self.shortlist()['open'], [])
+
+    def test_operator_review_and_status_file_are_not_overwritten(self):
+        self.assertEqual(self.run_weekly().returncode, 0)
+        path = self.directory / 'generated-evidence.json'
+        record, = json.loads(path.read_bytes())['opportunities']
+        record['id'] = 'operator-id'
+        record['application_window'] = 'closed'
+        self.put('reviewed.json', {'opportunities': [record]})
+        self.put('status.json', {'operator state': 'untouched'})
+        before = [(self.directory / name).read_bytes() for name in ('reviewed.json', 'status.json')]
+        self.assertEqual(self.run_weekly().returncode, 0)
+        self.assertEqual([(self.directory / name).read_bytes() for name in ('reviewed.json', 'status.json')], before)
+        self.assertEqual(self.shortlist()['open'], [])
+        entry, = self.shortlist()['closed']
+        self.assertEqual(entry['id'], 'operator-id')
 
     def test_approved_search_result_resolves_only_the_named_official_gap(self):
         fallback = 'https://agency.example/2027/lab'

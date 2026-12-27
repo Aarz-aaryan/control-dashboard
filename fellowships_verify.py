@@ -44,10 +44,10 @@ def exact_https(url):
 class PublicConnection(HTTPSConnection):
     def connect(self):
         # Check every answer; connect to the checked address, not a second DNS lookup.
-        addresses = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
+        addresses = socket.getaddrinfo(self.host, self.port, family=socket.AF_INET, type=socket.SOCK_STREAM)
         for _, _, _, _, address in addresses:
             ip = ipaddress.ip_address(address[0])
-            if not ip.is_global or ip.is_multicast or ip.is_reserved or getattr(ip, 'ipv4_mapped', None):
+            if not ip.is_global or ip.is_multicast or ip.is_reserved:
                 raise ValueError('approved host did not resolve exclusively to public addresses')
         if not addresses:
             raise ValueError('approved host has no addresses')
@@ -179,7 +179,9 @@ def candidate(lead, approval, lines, stamp, fetch, search, clock):
             'deadline': date_match[1], 'deadline_timezone': 'UTC', 'lead_urls': links,
             'reviewed_at': stamp.isoformat(), 'paid_evidence': evidence(url, lines[3], stamp),
             'intake_evidence': evidence(url, lines[2], stamp),
-            'window_evidence': evidence(url, lines[4], stamp), 'requirements': rules}, fallback_text
+            'window_evidence': evidence(url, lines[4], stamp),
+            'deadline_evidence': evidence(url, lines[5], stamp),
+            'application_evidence': evidence(url, lines[6], stamp), 'requirements': rules}, fallback_text
 
 
 def evidence(url, quote, stamp):
@@ -268,8 +270,15 @@ def main(argv=None):
         search = search_public if os.environ.get(SEARXNG_URL_ENV) else None
         if args.replay:
             fixture = read_json(args.replay)
+            if not isinstance(fixture, dict) or not isinstance(fixture.get('pages'), dict):
+                raise ValueError('expected replay pages keyed by exact URL')
+            results = fixture.get('search', {})
+            if not isinstance(results, dict) or any(
+                    not isinstance(urls, list) or not all(isinstance(url, str) for url in urls)
+                    for urls in results.values()):
+                raise ValueError('expected replay search results keyed by fixed terms')
             fetch = fixture['pages'].__getitem__
-            search = lambda title, topic: (fixture.get('search', {}).get(TOPICS[topic], []), False)
+            search = lambda title, topic: (results.get(TOPICS[topic], []), False)
         if args.now:
             if not args.replay:
                 raise ValueError('--now requires --replay')

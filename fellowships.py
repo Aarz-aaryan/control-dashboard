@@ -104,7 +104,7 @@ def load_shortlist(data_dir=None, now=None):
     if not os.path.isfile(profile_path) or not any(map(os.path.isfile, (source_path, reviewed_path, generated_path))):
         return _failed(
             "unconfigured",
-            f"Add {PROFILE_FILE} and {SOURCE_FILE} or {REVIEWED_FILE} to the private data directory.",
+            f"Add {PROFILE_FILE} and an intake file ({SOURCE_FILE}, {REVIEWED_FILE}, or {GENERATED_FILE}).",
         )
     reviewed = []
     review_error = None
@@ -115,7 +115,7 @@ def load_shortlist(data_dir=None, now=None):
         reviewed = review_source["opportunities"]
     except FileNotFoundError:
         pass
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         if not has_source:
             return _failed("invalid", f"Reviewed intake file is invalid: {error}")
         review_error = "Reviewed intake file is unreadable. Showing operator records only."
