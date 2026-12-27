@@ -25,11 +25,17 @@ INELIGIBLE = "ineligible"
 BUCKETS = (OPEN, LATER, CLOSED, UNRESOLVED, INELIGIBLE)
 HIDDEN_BUCKETS = (CLOSED, UNRESOLVED, INELIGIBLE)
 
-# Ticket #7 prioritises the Summer 2027 intake. Ticket #8 replaces this fixed
-# window with the weekly discovery pass.
-PRIORITY_INTAKE = {"season": "summer", "year": 2027}
+# Ticket #8 derives the priority window from the calendar, so the weekly
+# discovery pass always leads with the next Summer intake.
+PRIORITY_SEASON = "summer"
 SEASON_MONTH = {"spring": 3, "summer": 6, "autumn": 9, "winter": 12}
 EVIDENCE_KEYS = ("source_url", "quote", "retrieved_at")
+
+
+def priority_intake(today):
+    """The next Summer intake: this year's until June ends, then the next year's."""
+    year = today.year if today.month <= 6 else today.year + 1
+    return {"season": PRIORITY_SEASON, "year": year}
 
 
 def build_shortlist(source, profile, now=None):
@@ -64,6 +70,21 @@ def build_shortlist(source, profile, now=None):
             for entry in buckets[name]
         ],
     }
+
+
+def intake_label(intake):
+    """Human label for an intake window, shared with discovery."""
+    return _intake_label(intake)
+
+
+def url_problem(value):
+    """Why a URL is unusable, or None when it is a bare https URL."""
+    return _url_problem(value)
+
+
+def evidence_problem(evidence, domain):
+    """Why quoted evidence is unusable for a domain, or None when it is usable."""
+    return _evidence_problem(evidence, domain)
 
 
 def load_shortlist(data_dir=None, now=None):
@@ -134,7 +155,7 @@ def _classify(record, profile, experience, today):
     intake = record.get("intake")
     signals = [item for item in (record.get("experience_signals") or []) if isinstance(item, str)]
     score, explanation = _score(signals, experience)
-    bucket = OPEN if _is_priority(intake) else LATER
+    bucket = OPEN if _is_priority(intake, today) else LATER
     return bucket, {
         "id": record["id"],
         "title": record["title"],
@@ -253,11 +274,12 @@ def _intake_label(intake):
     return "Unknown intake"
 
 
-def _is_priority(intake):
+def _is_priority(intake, today):
+    window = priority_intake(today)
     return (
         isinstance(intake, dict)
-        and intake.get("season") == PRIORITY_INTAKE["season"]
-        and intake.get("year") == PRIORITY_INTAKE["year"]
+        and intake.get("season") == window["season"]
+        and intake.get("year") == window["year"]
     )
 
 
