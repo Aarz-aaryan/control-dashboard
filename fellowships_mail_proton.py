@@ -21,6 +21,7 @@ interpreter; the module imports it only when it opens a session.
 import argparse
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from functools import partial
@@ -116,6 +117,35 @@ class ProtonInbox:
         found = self._scan(boundary(since))
         rows = [self._message(summary) for summary in found]
         return sorted(rows, key=lambda row: (row["received_at"], row["id"]))
+
+    def find_past_messages(self, intake_subject):
+        """Read history for one intake using its distinctive subject phrase.
+
+        The caller supplies the intake-specific phrase from trusted data, not
+        a generic program name. This searches only the configured label and
+        cannot recover mail without the phrase in its subject. It does not
+        touch the poll cursor or decide which intake gets a status update.
+        """
+        if not isinstance(intake_subject, str) or not intake_subject.strip():
+            raise ValueError("history requires an intake-specific subject phrase")
+        subject = intake_subject.strip()
+        matches = re.compile(r"(?<!\w)" + re.escape(subject) + r"(?!\w)", re.IGNORECASE)
+        found = {}
+        pages = set()
+        for page in range(self.page_cap):
+            batch = self.client.list_messages(label=self.label, subject=subject,
+                                              limit=self.page_limit, page=page)
+            signature = tuple(summary.id for summary in batch)
+            if signature in pages:
+                raise ScanError("Proton returned a repeated history page; lookup is incomplete")
+            pages.add(signature)
+            for summary in batch:
+                if matches.search(summary.subject or ""):
+                    found[summary.id] = summary
+            if len(batch) < self.page_limit:
+                rows = [self._message(summary) for summary in found.values()]
+                return sorted(rows, key=lambda row: (row["received_at"], row["id"]))
+        raise ScanError("Proton history reached the page cap; lookup is incomplete")
 
     def _scan(self, since):
         seen = set()

@@ -232,6 +232,30 @@ class IntakeMessageTest(ProtonTestCase):
         self.assertEqual(client.listings[0]["label"], "all-mail")
 
 
+class HistoryClient(FakeProton):
+    def list_messages(self, *, label="inbox", limit=20, page=0, subject=""):
+        if subject != "Summer Research Fellowship 2027":
+            raise AssertionError("history must send the selected intake's subject filter")
+        # Model a provider that returns one loose match as well as exact matches.
+        return super().list_messages(label=label, limit=limit, page=page, subject=subject)
+
+
+class HistoryTest(unittest.TestCase):
+    def test_history_reads_only_selected_intake_matches_without_mutations(self):
+        client = HistoryClient([
+            Summary("other", LATER, "Summer Research Fellowship 2026"),
+            Summary("reply", ARRIVED, "Re: Summer Research Fellowship 2027"),
+            Summary("receipt", EARLIER, "Summer Research Fellowship 2027: Application received"),
+        ], unreadable=("other",))
+        adapter = fellowships_mail_proton.ProtonInbox(client, page_limit=2)
+
+        rows = adapter.find_past_messages("Summer Research Fellowship 2027")
+
+        self.assertEqual([row["id"] for row in rows], ["receipt", "reply"])
+        self.assertEqual(rows[0]["link"], THREAD)
+        self.assertEqual(client.mutations, [])
+
+
 class CursorTest(ProtonTestCase):
     """What the adapter reads for a given checkpoint cursor."""
 
