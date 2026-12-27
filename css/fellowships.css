@@ -171,3 +171,29 @@
     font-size: .7rem;
     color: var(--sky);
 }
+
+#fellowships-nextcloud[hidden], #fellowships-local[hidden] {
+    display: none;
+}
+
+#panel-fellowships .fellowship-table-scroll {
+    overflow-x: auto;
+    margin-top: 12px;
+}
+
+#panel-fellowships .fellowship-table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+}
+
+#panel-fellowships .fellowship-table :is(th, td) {
+    padding: 10px;
+    border-bottom: 1px solid var(--glass-border, #363b42);
+    vertical-align: top;
+}
+
+#panel-fellowships .fellowship-link {
+    color: var(--sky);
+    text-decoration: underline;
+}

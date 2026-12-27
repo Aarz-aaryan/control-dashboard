@@ -241,7 +241,8 @@ function runPanel(fetchImpl, {now = () => NOW, timeout = () => {}, clearTimeout 
     };
     context.globalThis = context;
     const code = fs.readFileSync(path.join(__dirname, '..', 'js', 'fellowships.js'), 'utf8');
-    vm.runInNewContext(code, context);
+    // Dashboard classic scripts share a lexical environment.
+    vm.runInNewContext('const REFRESH_MS = 30000;\n' + code, context);
     return {elements, alerts};
 }
 

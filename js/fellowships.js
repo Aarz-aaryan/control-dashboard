@@ -1,3 +1,4 @@
+(() => {
 'use strict';
 
 // Fellowships tab: turn the verified shortlist payload into a view model, then
@@ -412,6 +413,71 @@ if (typeof document !== 'undefined') {
                 + (item.retained ? ' Prior evidence retained at this run.' : ''))));
         }
 
+        function renderNextcloud(tracker) {
+            const section = document.getElementById('fellowships-nextcloud');
+            const local = document.getElementById('fellowships-local');
+            if (!section || !local) return false;
+            section.hidden = !tracker;
+            local.hidden = Boolean(tracker);
+            section.replaceChildren();
+            if (!tracker) return false;
+            if (tracker.status !== 'ok') return true;
+
+            const open = node('a', 'fellowship-link', 'Open Fellowships in Nextcloud ↗');
+            open.href = tracker.url;
+            open.target = '_blank';
+            open.rel = 'noopener noreferrer';
+            section.append(open);
+            if (!tracker.rows.length) {
+                section.append(node('p', 'fellowship-meta', 'The Nextcloud table is empty.'));
+                return true;
+            }
+
+            const scroller = node('div', 'fellowship-table-scroll');
+            const table = node('table', 'fellowship-table');
+            const columns = ['Program', 'Intake', 'Eligibility', 'Deadline', 'Fit', 'Application status', 'Mail needs review'];
+            const headers = table.createTHead().insertRow();
+            for (const label of columns) {
+                const th = node('th', '', label);
+                th.scope = 'col';
+                headers.append(th);
+            }
+            const rows = table.createTBody();
+            for (const item of tracker.rows) {
+                const row = rows.insertRow();
+                for (const field of columns) {
+                    const td = row.insertCell();
+                    const value = item[field] || '—';
+                    if (field === 'Program' && item['Official page']) {
+                        const link = node('a', 'fellowship-link', value);
+                        link.href = item['Official page'];
+                        link.target = '_blank';
+                        link.rel = 'noopener noreferrer';
+                        td.append(link);
+                    } else if (field === 'Deadline' && value !== '—' && Number.isFinite(Date.parse(value))) {
+                        const exact = value.includes('T');
+                        td.textContent = new Intl.DateTimeFormat(undefined, exact
+                            ? {dateStyle: 'medium', timeStyle: 'short'}
+                            : {dateStyle: 'medium', timeZone: 'UTC'}).format(new Date(value));
+                        if (exact) td.title = 'Official cutoff: ' + value;
+                    } else {
+                        td.textContent = value;
+                    }
+                    if (field === 'Application status' && item['Mail status'] && item['Mail status'] !== value) {
+                        td.append(node('p', 'fellowship-meta', 'Mail: ' + item['Mail status']));
+                    }
+                    if (field === 'Fit' && item['Fit explanation']) {
+                        const details = node('details');
+                        details.append(node('summary', '', 'Why this score'), node('p', 'fellowship-meta', item['Fit explanation']));
+                        td.append(details);
+                    }
+                }
+            }
+            scroller.append(table);
+            section.append(scroller);
+            return true;
+        }
+
         function render() {
             clearTimeout(cutoffTimer);
             renderVerification(failed ? null : data?.verification_progress);
@@ -419,6 +485,21 @@ if (typeof document !== 'undefined') {
             const view = shortlistView(data, now, failed);
             const status = document.getElementById('fellowships-status');
             const summary = document.getElementById('fellowships-summary');
+            if (renderNextcloud(data?.nextcloud)) {
+                const tracker = data.nextcloud;
+                const ok = tracker.status === 'ok';
+                const level = !ok ? 'error' : tracker.stale ? 'warning' : 'healthy';
+                const message = !ok ? 'Nextcloud is unavailable. No tracker rows are shown.'
+                    : tracker.stale ? 'Automatic updates are overdue. Check eligibility before applying.'
+                    : 'Read-only view. Edit application status and notes in Nextcloud.';
+                if (status) {
+                    status.textContent = message;
+                    status.dataset.level = level;
+                }
+                if (summary) summary.textContent = ok ? tracker.rows.length + ' tracked intakes.' : '';
+                globalThis.window?.DashboardAlerts?.set?.('fellowships', 'source', level === 'healthy' ? null : message, level);
+                return;
+            }
             listOpen.replaceChildren();
             listLater.replaceChildren();
             const closed = failed || data?.status !== 'ok' ? []
@@ -492,3 +573,4 @@ if (typeof document !== 'undefined') {
         });
     })();
 }
+})();
