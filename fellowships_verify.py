@@ -21,11 +21,13 @@ from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 from fellowships import GENERATED_FILE, OPENLAB_ID, SEASON_MONTH, intake_label
 from fellowships_discovery import (
-    APPROVALS, OPENLAB_TITLE, OPENLAB_URL, _data_dir, load_discovery, write_private_json,
+    APPROVALS, MAX_ORGANIZER_LINKS, OPENLAB_TITLE, OPENLAB_URL, _data_dir, load_discovery, organizer_location,
+    write_private_json,
 )
 from fellowships_research import NoRedirect, SEARXNG_URL_ENV, TOPICS, search_public
 
 EXTRACTOR_ENV = 'FELLOWSHIPS_EXTRACTOR_ARGV'
+ORGANIZER_ALLOWLIST = 'verification-organizers.json'
 PAGE_LIMIT = 8192
 HTML_LIMIT = 512_000
 BLOCK_LIMIT = 160
@@ -81,8 +83,8 @@ def fetch_page(url):
     exact_https(url)
     opener = build_opener(ProxyHandler({}), NoRedirect(), PublicHTTPS())
     with opener.open(Request(url, headers={'Accept': 'text/html, text/plain'}), timeout=8) as response:
-        if response.status != 200:
-            raise ValueError('expected HTTP 200')
+        if response.status != 200 or 'Refresh' in response.headers:
+            raise ValueError('expected HTTP 200 without a redirect')
         media_type = response.headers.get_content_type()
         if (media_type not in {'text/html', 'text/plain'} or not response.headers.get('Content-Type')
                 or response.headers.get('Content-Encoding', 'identity').lower() != 'identity'
@@ -195,7 +197,8 @@ class PromotionBlocks(PageBlocks):
                 'li': {'ul', 'ol'},
             }
             if tag in self.metadata:
-                valid = parent == 'head'
+                refresh = tag == 'meta' and (dict(attrs).get('http-equiv') or '').strip().lower() == 'refresh'
+                valid = parent == 'head' and not refresh
             elif tag in parents:
                 valid = parent in parents[tag]
             elif tag in self.containers:
@@ -617,6 +620,12 @@ def html_candidate(lead, approval, stamp, blocks, claims, draft, proposal, fetch
     }
 
 
+def stated_intake(intake):
+    return (isinstance(intake, dict) and set(intake) == {'season', 'year'}
+            and isinstance(intake['season'], str) and intake['season'] in SEASON_MONTH
+            and type(intake['year']) is int and 2000 <= intake['year'] <= 2099)
+
+
 def html_draft(lead, approval, text, stamp, argv, fetch, search, clock):
     url = approval['official']
     if len(text.encode('utf-8')) > HTML_LIMIT:
@@ -647,10 +656,7 @@ def html_draft(lead, approval, text, stamp, argv, fetch, search, clock):
             or any(type(i) is not int or not 0 <= i < len(blocks) for i in rules + [claims[k] for k in fields])):
         return None
     intake = lead.get('intake')
-    if (not isinstance(intake, dict) or set(intake) != {'season', 'year'}
-            or not isinstance(intake.get('season'), str)
-            or intake['season'] not in SEASON_MONTH
-            or type(intake.get('year')) is not int or not 2000 <= intake['year'] <= 2099):
+    if not stated_intake(intake):
         return None
     application = blocks[claims['application']]
     if (blocks[claims['program']]['kind'] != 'h1' or blocks[claims['program']]['quote'] != lead.get('program')
@@ -870,8 +876,44 @@ def last_verified(path, unavailable, leads, approvals):
     return list(retained.values())
 
 
+def read_optional_json(path, default):
+    try:
+        return read_json(path)
+    except FileNotFoundError:
+        return default
+
+
+def organizer_scopes(directory):
+    entries = read_optional_json(directory / ORGANIZER_ALLOWLIST, [])
+    if not isinstance(entries, list) or len(entries) > LEAD_LIMIT:
+        raise ValueError('expected at most eight organizer URL prefixes')
+    scopes = set()
+    for entry in entries:
+        location = organizer_location(entry)
+        if location is None or location[1].endswith('/') or location in scopes:
+            raise ValueError('expected unique canonical organizer URL prefixes without trailing slashes')
+        scopes.add(location)
+    return scopes
+
+
+def matching_postings(lead, scopes):
+    urls = lead.get('organizer_urls', [])
+    if not isinstance(urls, list) or len(urls) > MAX_ORGANIZER_LINKS:
+        return set()
+    matches = set()
+    for url in urls:
+        location = organizer_location(url)
+        if location is None or url == OPENLAB_URL:
+            continue
+        host, path = location
+        if any(host == issuer and (path == prefix or path.startswith(prefix + '/'))
+               for issuer, prefix in scopes):
+            matches.add(url)
+    return matches
+
+
 def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts_only=False):
-    approvals = read_json(directory / APPROVALS)
+    approvals = read_optional_json(directory / APPROVALS, {})
     if not isinstance(approvals, dict) or len(approvals) > LEAD_LIMIT:
         raise ValueError('expected at most eight lead approvals')
     for approval in approvals.values():
@@ -896,6 +938,22 @@ def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts
     records, texts, drafts = [], [], []
     unavailable = set()
     outcomes = {lead_id: ('held', 'Unapproved: add an exact official URL after review.') for lead_id in leads}
+    scopes = organizer_scopes(directory)
+    organizer_ids = set()
+    if scopes:
+        # Explicit entries reserve slots before the stable discovery order fills the remaining slots.
+        for lead_id, lead in leads.items():
+            if lead_id in approvals or lead_id == OPENLAB_ID or not stated_intake(lead.get('intake')):
+                continue
+            matches = matching_postings(lead, scopes)
+            if len(matches) > 1:
+                outcomes[lead_id] = ('held', 'Multiple allowlisted posting URLs; review the exact intake.')
+            elif matches:
+                if len(approvals) == LEAD_LIMIT:
+                    outcomes[lead_id] = ('held', 'Outside the automatic verification limit for this run.')
+                    continue
+                approvals[lead_id] = {'official': matches.pop()}
+                organizer_ids.add(lead_id)
     confirmed = ('confirmed', 'Official source evidence confirmed; applicant eligibility is checked separately.')
     unsupported = ('held', 'Official evidence changed or unsupported; review the approved page.')
     extractor_config = os.environ.get(EXTRACTOR_ENV)
@@ -929,7 +987,8 @@ def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts
                 if checked := html_draft(leads[lead_id], approval, text, stamp, argv, fetch,
                                          None if generic_drafts_only else search, clock):
                     draft, record = checked
-                    if record and not generic_drafts_only:
+                    if (record and not generic_drafts_only
+                            and (lead_id not in organizer_ids or organizer_location(record['application_url']))):
                         records.append(record)
                         outcomes[lead_id] = confirmed
                     else:
@@ -937,7 +996,7 @@ def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts
                         reason = ('Draft-only mode; automatic promotion disabled.' if generic_drafts_only
                                   else 'HTML draft only; review unsupported or unconfirmed source claims.')
                         outcomes[lead_id] = ('draft', reason)
-            elif no_legacy_text or generic_drafts_only:
+            elif no_legacy_text or generic_drafts_only or lead_id in organizer_ids:
                 outcomes[lead_id] = ('held', 'This verification mode does not promote legacy plain text.')
             elif checked := candidate(leads[lead_id], approval, page_lines(text), stamp, fetch, search, clock):
                 record, fallback_text = checked
@@ -993,8 +1052,8 @@ def main(argv=None):
         summary = run(_data_dir(args.data_dir), fetch, search, clock,
                       no_legacy_text=args.no_legacy_text, generic_drafts_only=args.generic_drafts_only)
     except (OSError, ValueError, HTTPException, subprocess.SubprocessError, KeyError, TypeError, RecursionError):
-        print('verification failed; generated evidence unchanged. Check approvals, saved leads, pages, and extractor.',
-              file=sys.stderr)
+        print('verification failed; generated evidence unchanged. '
+              'Check approvals, organizer allowlist, saved leads, pages, and extractor.', file=sys.stderr)
         return 2
     print(json.dumps(summary))
     return 0

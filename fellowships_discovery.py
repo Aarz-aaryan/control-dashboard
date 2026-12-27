@@ -25,6 +25,7 @@ OPENLAB_TITLE = 'CERN OPENLAB Summer Student Programme 2027'
 TIMEOUT = 20
 MAX_BYTES = 2_000_000
 MAX_ITEMS = 100
+MAX_ORGANIZER_LINKS = 8
 SOURCES = {
     "profellow": {
         "name": "ProFellow", "domain": "profellow.com",
@@ -99,6 +100,37 @@ def _text(value):
     return " ".join(value.split())
 
 
+def organizer_location(url):
+    """Return the host and literal path of a canonical non-aggregator posting URL."""
+    match = re.fullmatch(
+        r'https://([a-z0-9-]+(?:\.[a-z0-9-]+)+)(/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*/?)', url,
+    ) if isinstance(url, str) else None
+    if not match:
+        return None
+    host, path = match.groups()
+    if any(part in {'.', '..'} for part in path.split('/')):
+        return None
+    if any(host == spec['domain'] or host.endswith('.' + spec['domain']) for spec in SOURCES.values()):
+        return None
+    return host, path
+
+
+class _OrganizerLinks(HTMLParser):
+    """Collect literal HTTPS links supplied in the feed, without following them."""
+
+    def __init__(self, url):
+        super().__init__()
+        self.urls = [url] if organizer_location(url) else []
+
+    def handle_starttag(self, tag, attrs):
+        # Keep one extra link so verification can reject overflow instead of truncating the choices.
+        if tag != 'a' or len(self.urls) > MAX_ORGANIZER_LINKS:
+            return
+        hrefs = [value for name, value in attrs if name == 'href']
+        if len(hrefs) == 1 and organizer_location(hrefs[0]) and hrefs[0] not in self.urls:
+            self.urls.append(hrefs[0])
+
+
 def _rss(name, page):
     if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", page, re.I):
         raise ValueError("unsupported declaration in RSS")
@@ -108,8 +140,16 @@ def _rss(name, page):
     for item in channel.findall("item")[:MAX_ITEMS]:
         title = _text(unescape(item.findtext("title", "")))
         url = item.findtext("link", "").strip()
-        if title and _on_source(url, SOURCES[name]["domain"]):
-            yield title, url, item.findtext("description", "")
+        if title and (_on_source(url, SOURCES[name]["domain"])
+                      or (name == "opportunity_desk" and organizer_location(url))):
+            description = item.findtext("description", "")
+            links = _OrganizerLinks(url)
+            if name == "opportunity_desk":
+                for markup in (description, item.findtext('{http://purl.org/rss/1.0/modules/content/}encoded', '')):
+                    links.feed(markup)
+                    links.close()
+                    links.reset()
+            yield title, url, description, links.urls
 
 
 class _PathwaysResults(HTMLParser):
@@ -212,8 +252,10 @@ def _lead(source, title, url, description="", organisation=""):
 
 
 def _combine(entry, other):
-    for key in ("sources", "source_urls"):
-        entry[key] = list(dict.fromkeys(entry.get(key, []) + other.get(key, [])))
+    for key in ("sources", "source_urls", "organizer_urls"):
+        values = entry.get(key, []) + other.get(key, [])
+        if values:
+            entry[key] = list(dict.fromkeys(values))
     if not entry["organisation"]:
         entry["organisation"] = other.get("organisation", "")
     if not entry["deadline"]:
@@ -251,9 +293,14 @@ def discover(fetch=None, previous=None, now=None, *, official_lead=None):
             if name == "pathways_to_science":
                 items = list(_pathways(page))[:MAX_ITEMS]
             elif name == "opportunity_desk":
-                items = [_lead(name, *row) for row in _rss(name, page)]
+                items = []
+                for title, url, description, links in _rss(name, page):
+                    lead = _lead(name, title, url, description)
+                    if links:
+                        lead['organizer_urls'] = links
+                    items.append(lead)
             else:
-                items = [{"title": title, "url": url, "source": name} for title, url, _ in _rss(name, page)]
+                items = [{"title": title, "url": url, "source": name} for title, url, _, _ in _rss(name, page)]
         except (OSError, ValueError, ElementTree.ParseError) as error:
             sources[name] = {"name": spec["name"], "status": "failed", "error": str(error), "found": 0}
             continue

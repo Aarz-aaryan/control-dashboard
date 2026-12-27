@@ -30,7 +30,8 @@ if request['version'] == 2:
         sys.exit(0)
     if sys.argv[1].startswith('html-proposal'):
         claims = {key: quotes.index(quote) for key, quote in {
-            'program': 'Example Lab', 'intake': 'Intake: Summer 2027',
+            'program': ('Example Lab Summer 2027' if sys.argv[1] == 'html-proposal-discovered' else 'Example Lab'),
+            'intake': 'Intake: Summer 2027',
             'paid_research': next(q for q in quotes if q.startswith('This is')),
             'window': next(q for q in quotes if q.startswith('Applications are')),
             'deadline': 'Application deadline (UTC): 2027-02-10', 'application': 'Apply now',

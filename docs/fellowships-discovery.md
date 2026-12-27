@@ -14,7 +14,7 @@ The pass fetches at most one configured feed or results page per source, apart f
 
 ## Opt-in weekly discovery and verification
 
-After you save approvals, run both steps in one command. Discovery saves leads, then the verifier checks approved leads once, even if all aggregators fail. The command prints discovery diagnostics to stderr and the verification summary to stdout.
+Run both steps in one command. Discovery saves leads, then the verifier checks explicit approvals and an optional organizer allowlist, even if all aggregators fail. The command prints discovery diagnostics to stderr and the verification summary to stdout.
 
 ```sh
 timeout 270s python3 fellowships_weekly.py --data-dir "$HOME/fellowships"
@@ -53,7 +53,26 @@ For an authorized future schedule, use the dashboard owner's account and the sam
 }
 ```
 
-An approval covers only the listed URLs, not their hosts or other paths. There is no automatic approval. Use at most eight lead approvals and three fallback URLs per lead. Unapproved leads stay outside the automatic shortlist. The fetch checks public IPv4 DNS answers, connects to a checked address with TLS verification, bypasses proxies, and refuses redirects. It accepts at most 8 KiB of UTF-8 plain text or 512,000 bytes of UTF-8 HTML per page. Use the outer `timeout` to bound the whole run, including DNS. The verifier does not follow application links. For CERN, the approved posting also serves as the application link. The verifier fetches that posting, but does not click its application button or submit anything.
+An explicit approval covers only the listed URLs. Use at most eight lead approvals and three fallback URLs per lead. The fetch checks public IPv4 DNS answers, connects to a checked address with TLS verification, bypasses proxies, and refuses redirects. It accepts at most 8 KiB of UTF-8 plain text or 512,000 bytes of UTF-8 HTML per page. Use the outer `timeout` to bound the whole run, including DNS. The verifier does not follow application links. For CERN, the approved posting also serves as the application link. The verifier fetches that posting, but does not click its application button or submit anything.
+
+### Opt in to an organizer URL prefix
+
+1. Confirm that the exact host and path belong to the official organizer.
+2. Confirm that the path contains only organizer-controlled public postings, not redirects, uploads, or other tenants' content.
+3. Save up to eight canonical HTTPS prefixes in private `verification-organizers.json` with mode `0600`.
+4. Configure the trusted HTML extractor described below.
+
+```json
+["https://organizer.example/programs/lab"]
+```
+
+This example matches `/programs/lab` and `/programs/lab/2027` on `organizer.example`. It does not match `/programs/lab-other`, subdomains, or host lookalikes. Use lowercase hosts and non-root, literal ASCII paths. Omit the trailing slash in the prefix. URLs with user info, ports, queries, fragments, encoded paths, dot segments, or repeated separators do not match.
+
+Discovery records candidate links from Opportunity Desk RSS item links and HTML anchors in the item's description or full content. It does not fetch the listing article, extract links from roundups, or search for organizer URLs. A link is not proof of authority. The verifier checks the local allowlist, excludes the configured aggregator domains, and requires one unambiguous matching URL. It holds leads with more than eight candidate links or multiple matches. A retained lead can reuse its saved candidate links. A rediscovered lead uses only its current candidate links.
+
+Explicit approvals take precedence, including when their evidence fails. They reserve slots in the eight-lead limit. The verifier fills the remaining slots in saved discovery order. Leads outside this limit stay held; the verifier does not rotate the selection. A missing allowlist grants no organizer trust. An invalid allowlist stops verification without replacing prior generated evidence.
+
+A prefix does not seed leads, authorize referrals, or supply evidence. Only leads with a stated season and year can use it. The same independent HTML checks apply, and an application URL must also be canonical and on the same host. Unsupported or incomplete evidence stays held. Use an explicit approval for a targeted fallback or the exact CERN posting. No approval file is required for allowlist-only verification.
 
 ### CERN Openlab 2027: exact HTML approval
 
@@ -102,7 +121,7 @@ The verifier reads one `<main>` landmark. It does not run scripts, render CSS, o
 
 The extractor proposes evidence indexes and rules. The verifier independently checks every posting block against a closed set of forms. It requires the exact program title, explicit season and year, paid research, an application window, and a same-host application link. It checks one eligibility section in full and requires an exact, ordered match with the proposed rules. It rejects unsupported, duplicate, and contradictory clauses instead of selecting only usable quotes.
 
-Supported layouts use simple headings, paragraphs, lists, and inline formatting. For example, the eligibility heading can be `Eligibility`, `Qualifications`, or `Who can apply`. The verifier holds extra body text outside the posting, unrecognized blocks, hidden content, and ambiguous markup. Approval must still cover the exact organizer URL and intake. The verifier cannot establish that a page is complete or that linked and dynamically rendered rules do not exist. Review links, terms, and intake scope before approval.
+Supported layouts use simple headings, paragraphs, lists, and inline formatting. For example, the eligibility heading can be `Eligibility`, `Qualifications`, or `Who can apply`. The verifier holds extra body text outside the posting, unrecognized blocks, hidden content, and ambiguous markup. The organizer URL must have an explicit approval or match a configured organizer prefix. The verifier cannot establish that a page is complete or that linked and dynamically rendered rules do not exist. Review links, terms, and intake scope before granting trust.
 
 These are examples of the supported forms; do not rewrite the organizer's page to fit them:
 
@@ -178,7 +197,7 @@ The request does not include the profile, application status, operator reviews, 
 
 The verifier caps the request at 1,000,000 bytes and stops reading a reply beyond 256,000 bytes. It limits each extraction to 45 seconds. Keep the outer timeout for the full run, including DNS and all approved pages.
 
-Exit `0` reports verified and held counts and replaces only `generated-evidence.json`, even if all leads are held. Check `outcomes` in that file for each lead's ID, verification status (`held`, `draft`, or `confirmed`), and reason. A draft counts as held. Outcomes do not include local profile data. If the extractor variable is unset, generic leads stay held without a fetch. CERN can still verify.
+Exit `0` reports verified and held counts and replaces only `generated-evidence.json`, even if all leads are held. Check `outcomes` in that file for each lead's ID, verification status (`held`, `draft`, or `confirmed`), and reason. The dashboard does not display these outcomes. A draft counts as held. Outcomes do not include local profile data. If the extractor variable is unset, generic leads stay held without a fetch. CERN can still verify.
 
 A failed page fetch, failed or degraded search, or search with no approved result holds only that lead. Other leads can still verify. If the previous record still matches the lead and approvals, the verifier keeps it under `last_verified` without changing its evidence dates. The shortlist ignores `last_verified`, `drafts`, and `outcomes`. A definite conflict or unsupported page removes that lead's previous generated record. Exit `2` indicates a run-level error, such as a missing replay capture, invalid input, or extractor failure. It leaves the prior file unchanged.
 
@@ -186,7 +205,7 @@ Operator source records and manual reviews take precedence. The shortlist applie
 
 ### Offline weekly replay
 
-Run these offline tests from the checkout. The weekly replay starts without `discovery.json` and uses a capture of the official CERN posting with a synthetic local profile. It checks evidence links, eligibility, and fit. It repeats the run with all aggregators unavailable and checks that tracking stays intact. Other offline tests cover generic HTML confirmation, targeted fallback and failure isolation, unsupported claims, changes to the CERN posting, and legacy plain text.
+Run these offline tests from the checkout. The weekly replay starts without `discovery.json` and uses a capture of the official CERN posting with a synthetic local profile. It checks evidence links, eligibility, and fit. It repeats the run with all aggregators unavailable and checks that tracking stays intact. A separate weekly replay starts without discovery or intake approvals. It promotes an allowlisted organizer result, holds an unknown organizer, and preserves application status on refresh. Other offline tests cover URL boundaries, the verification limit, generic HTML, targeted fallback, and legacy plain text.
 
 ```sh
 python3 -m unittest tests.test_fellowships_verify -v
@@ -239,6 +258,7 @@ Set `FELLOWSHIPS_DATA_DIR` to the dashboard's private data directory. The defaul
 | `discovery.json` | Weekly pass results. The discovery command writes only this file. |
 | `reviewed.json` | Operator-reviewed intakes. The shortlist reads this file beside `source.json`. |
 | `verification-approvals.json` | Operator-owned lead IDs and exact public URLs approved for automatic verification. |
+| `verification-organizers.json` | Optional operator-owned organizer HTTPS URL prefixes for discovered HTML postings. |
 | `generated-evidence.json` | Private verifier output. The shortlist uses `opportunities` after `source.json` and `reviewed.json`. It does not use `drafts` or `outcomes` to classify applicants. |
 
 Use `tests/fixtures/fellowships/source.json` for the synthetic base record format. `reviewed.json` is an object with an `opportunities` list of those records. Add these fields to each reviewed record:

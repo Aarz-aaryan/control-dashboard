@@ -1,5 +1,6 @@
 from http.client import HTTPResponse, HTTPSConnection
 from contextlib import redirect_stdout
+from html import escape
 import io
 import json
 import os
@@ -32,6 +33,18 @@ class ApprovedTransport(unittest.TestCase):
             self.assertEqual(stopped.exception.code, 302)
             self.assertEqual(request.call_count, 1)
             self.assertEqual(request.call_args.args[:2], ('GET', '/approved?q=1'))
+
+    def test_refresh_header_cannot_supply_evidence(self):
+        sock = Mock()
+        sock.makefile.return_value = io.BytesIO(
+            b'HTTP/1.1 200 OK\r\nRefresh: 0; url=/other\r\nContent-Length: 0\r\n\r\n')
+        response = HTTPResponse(sock)
+        response.begin()
+        with patch.object(HTTPSConnection, 'request') as request, patch.object(
+                HTTPSConnection, 'getresponse', return_value=response):
+            with self.assertRaises(ValueError):
+                fetch_page('https://organizer.example/programs/lab/2027')
+            self.assertEqual(request.call_count, 1)
 
     def test_approved_html_response_reaches_reader(self):
         body = b'<main><h1>Summer Student Programme</h1></main>'
@@ -92,9 +105,9 @@ class WeeklyVerification(unittest.TestCase):
                               env=env,
                               text=True, capture_output=True, timeout=timeout)
 
-    def shortlist(self):
+    def shortlist(self, day='2027-01-01'):
         from datetime import datetime
-        return load_shortlist(self.directory, datetime.fromisoformat('2027-01-01T00:00:00+00:00'))
+        return load_shortlist(self.directory, datetime.fromisoformat(day + 'T00:00:00+00:00'))
 
     def test_promotes_without_operator_evidence_and_evaluates_profile_locally(self):
         result = self.run_weekly()
@@ -172,6 +185,134 @@ class WeeklyVerification(unittest.TestCase):
         self.assertEqual(self.shortlist()['counts']['unresolved'], 1)
         self.put('profile.json', {'citizenship': 'UK', 'graduation_year': 2029})
         self.assertEqual(self.shortlist()['counts']['ineligible'], 1)
+
+    def test_weekly_discovers_allowlisted_organizer_and_keeps_application_status(self):
+        self.setup_organizer_html()
+        for name in ('discovery.json', 'verification-approvals.json'):
+            (self.directory / name).unlink()
+        official = 'https://organizer.example/programs/lab/2027'
+        allowlist = 'verification-organizers.json'
+        self.put(allowlist, ['https://organizer.example/programs/lab'])
+        (self.directory / allowlist).chmod(0o600)
+        policy = (self.directory / allowlist).read_bytes()
+        page = self.page.replace('<h1>Example Lab</h1>', '<h1>Example Lab Summer 2027</h1>')
+        self.put('replay.json', {'pages': {official: page}})
+        argv = json.dumps([sys.executable, str(self.stub.resolve()), 'html-proposal-discovered'])
+        with patch.dict(os.environ, {'FELLOWSHIPS_EXTRACTOR_ARGV': argv}):
+            for now in ('2027-01-01', '2027-01-08'):
+                result = self.run_composed_weekly(self.stub.parent / 'discovery-organizers', now)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {'verified': 1, 'held': 1})
+                saved = json.loads((self.directory / 'generated-evidence.json').read_bytes())
+                self.assertEqual({item['id']: item['status'] for item in saved['outcomes']}, {
+                    'example-lab--summer-2027': 'confirmed', 'unknown-lab--summer-2027': 'held',
+                })
+                entry, = attach_status(self.shortlist(now), self.directory)['open']
+                self.assertEqual(entry['id'], 'example-lab--summer-2027')
+                self.assertTrue(entry['ready_to_apply'])
+                self.assertEqual(entry['eligibility'][0]['evidence']['source_url'], official)
+                self.assertEqual(entry['paid_evidence']['retrieved_at'], now + 'T00:00:00+00:00')
+                if now == '2027-01-01':
+                    tracked = set_status(entry['id'], 'applied', self.directory)
+                    status = (self.directory / 'status.json').read_bytes()
+                else:
+                    self.assertEqual(entry['application'], tracked)
+                    self.assertEqual((self.directory / 'status.json').read_bytes(), status)
+        self.assertFalse((self.directory / 'verification-approvals.json').exists())
+        self.assertEqual((self.directory / allowlist).read_bytes(), policy)
+
+    def organizer_feed(self, items):
+        listings = self.directory / 'listings'
+        listings.mkdir(exist_ok=True)
+        rows = ''.join(
+            f'<item><title>{title} Summer 2027</title><link>https://opportunitydesk.org/{i}/</link>'
+            '<description><![CDATA[' + ''.join(f'<a href="{escape(url)}">Program page</a>' for url in urls)
+            + ']]></description></item>' for i, (title, urls) in enumerate(items)
+        )
+        (listings / 'opportunity_desk.html').write_text(f'<rss><channel>{rows}</channel></rss>', encoding='utf-8')
+        return listings
+
+    def test_weekly_does_not_fetch_untrusted_or_ambiguous_organizer_links(self):
+        (self.directory / 'verification-approvals.json').unlink()
+        self.put('verification-organizers.json', ['https://organizer.example/programs/lab'])
+        base = 'https://organizer.example/programs/lab'
+        listings = self.organizer_feed([
+            ('Lookalike', ['https://organizer.example.other.test/programs/lab/2027']),
+            ('Userinfo', ['https://organizer.example@other.test/programs/lab/2027']),
+            ('Path sibling', [base + '-hosted/2027']),
+            ('Query', [base + '?next=https://unknown.example/']),
+            ('Empty query', [base + '?']),
+            ('Fragment', [base + '/2027#details']),
+            ('Traversal', [base + '/../2027']),
+            ('Encoded traversal', [base + '/%2e%2e/2027']),
+            ('Repeated separator', [base + '//2027']),
+            ('Multiple matches', [base + '/a', base + '/b']),
+            ('Aggregator', ['https://opportunitydesk.org/programs/lab/2027']),
+        ])
+        self.put('replay.json', {'pages': {}})
+        with patch.dict(os.environ, {'FELLOWSHIPS_EXTRACTOR_ARGV': '["/must-not-run"]'}):
+            result = self.run_composed_weekly(listings)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {'verified': 0, 'held': 12})  # Includes the retained setup lead.
+        self.assertEqual(self.shortlist()['open'], [])
+
+    def test_aggregator_allowlist_prefix_is_invalid_and_keeps_previous_evidence(self):
+        self.setup_organizer_html()
+        self.assertEqual(self.run_weekly(mode='html-proposal').returncode, 0)
+        evidence = self.directory / 'generated-evidence.json'
+        saved = evidence.read_bytes()
+        self.put('verification-organizers.json', ['https://sub.opportunitydesk.org/programs'])
+        result = self.run_weekly(mode='html-proposal')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(evidence.read_bytes(), saved)
+
+    def test_weekly_explicit_approval_wins_and_reserves_a_frontier_slot(self):
+        base = 'https://organizer.example/programs/lab'
+        explicit_id = 'example-lab--summer-2027'
+        explicit_url = 'https://organizer.example/reviewed/2027'
+        self.put('verification-organizers.json', [base])
+        self.put('verification-approvals.json', {explicit_id: {'official': explicit_url}})
+        listings = self.organizer_feed([('Example Lab', [base + '/unreviewed'])] + [
+            (f'Program {i}', [f'{base}/{i}']) for i in reversed(range(9))
+        ])
+        # Missing replay URLs cause the command to fail if it fetches outside the frontier.
+        self.put('replay.json', {'pages': {explicit_url: None, **{f'{base}/{i}': None for i in range(7)}}})
+        with patch.dict(os.environ, {'FELLOWSHIPS_EXTRACTOR_ARGV': '["/must-not-run"]'}):
+            result = self.run_composed_weekly(listings)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {'verified': 0, 'held': 11})
+        outcomes = json.loads((self.directory / 'generated-evidence.json').read_bytes())['outcomes']
+        self.assertEqual({item['id'] for item in outcomes if 'limit' in item['reason']}, {
+            'program-7--summer-2027', 'program-8--summer-2027',
+        })
+
+    def test_weekly_allowlist_holds_html_redirects_and_incomplete_evidence(self):
+        self.setup_organizer_html()
+        for name in ('discovery.json', 'verification-approvals.json'):
+            (self.directory / name).unlink()
+        base = 'https://organizer.example/programs/lab'
+        official = base + '/2027'
+        listings = self.organizer_feed([('Example Lab', [official])])
+        page = self.page.replace('<h1>Example Lab</h1>', '<h1>Example Lab Summer 2027</h1>')
+        argv = json.dumps([sys.executable, str(self.stub.resolve()), 'html-proposal-discovered'])
+        self.put('replay.json', {'pages': {}})
+        with patch.dict(os.environ, {'FELLOWSHIPS_EXTRACTOR_ARGV': argv}):
+            result = self.run_composed_weekly(listings)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), {'verified': 0, 'held': 1})
+            self.put('verification-organizers.json', [base])
+            for old, new in (
+                ('</head>', '<meta http-equiv="refresh" content="0; url=/other"></head>'),
+                ('</ul>', '<li>Work authorization is required.</li></ul>'),
+                ('/apply/2027', '/apply/2027?next=https://unknown.example/'),
+                ('Applicants must be citizens of UK or IE.', 'Citizenship: see authoritative guidance'),
+            ):
+                with self.subTest(new=new):
+                    self.put('replay.json', {'pages': {official: page.replace(old, new, 1)}})
+                    result = self.run_composed_weekly(listings)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout), {'verified': 0, 'held': 1})
+                    self.assertEqual(self.shortlist()['open'], [])
 
     def setup_html_referral(self):
         self.setup_organizer_html()
