@@ -590,6 +590,64 @@ async function testPanelDismissesWithoutAnIntakeAndCanRetry() {
     assert.match(textOf(list), /No emails need review/);
 }
 
+async function testPanelFindsPastEmailForOneConfiguredIntake() {
+    const served = clone(okPayload);
+    served.open[0].history_available = true;
+    served.open[1].history_available = false;
+    const posts = [];
+    let loads = 0;
+    const {elements} = runPanel(async (url, options) => {
+        if (url === '/api/token') return {ok: true, text: async () => 'test-token'};
+        if (options.method === 'POST') {
+            posts.push([url, options.headers['X-Dashboard-Token'], JSON.parse(options.body)]);
+            if (posts.length === 1) return {ok: false, status: 502};
+            if (posts.length === 2) return {ok: true, json: async () => ({
+                ok: true, matched: 0, updated: 0, review: 0, preserved: 0, duplicates: 0
+            })};
+            served.open[0].application = {status: 'applied', source: 'email'};
+            served.review = [{message_id: 'history-review', state: 'needs_review', kind: 'receipt'}];
+            return {ok: true, json: async () => ({
+                ok: true, matched: 3, updated: 1, review: 1, preserved: 1, duplicates: 0
+            })};
+        }
+        loads++;
+        return {ok: true, json: async () => served};
+    });
+    await settle();
+    const list = elements['fellowships-open'];
+    const buttons = card => {
+        const result = [];
+        walk(card, element => {
+            if (element.textContent === 'Find past emails') result.push(element);
+        });
+        return result;
+    };
+    assert.strictEqual(buttons(list.children[0]).length, 1);
+    assert.strictEqual(buttons(list.children[1]).length, 0);
+    assert.strictEqual(buttons(elements['fellowships-later']).length, 0);
+    assert.strictEqual(posts.length, 0);
+    const search = () => buttons(list.children[0])[0].click();
+    search();
+    search();
+    assert.match(textOf(list.children[0]), /Searching/);
+    await settle();
+    assert.strictEqual(posts.length, 1);
+    assert.match(textOf(list.children[0]), /lookup did not complete/i);
+    assert.doesNotMatch(textOf(list.children[0]), /no emails matched/i);
+    search();
+    await settle();
+    assert.match(textOf(list.children[0]), /no emails matched/i);
+    search();
+    await settle();
+    assert.deepStrictEqual(posts, Array(3).fill(['/api/fellowships/history', 'test-token', {
+        id: served.open[0].id
+    }]));
+    assert.ok(loads >= 3);
+    assert.match(textOf(list.children[0]), /Set from email/);
+    assert.match(textOf(list.children[0]), /Status updates: 1.*Needs review: 1.*Status kept: 1/i);
+    assert.match(textOf(elements['fellowships-review']), /Application receipt/);
+}
+
 testOkViewKeepsBothBuckets();
 testFailClosed();
 testStaleCaptureFailsClosed();
@@ -609,6 +667,7 @@ Promise.resolve()
     .then(testPanelReportsAFailedStatusWrite)
     .then(testPanelLinksReviewToTheSelectedIntake)
     .then(testPanelDismissesWithoutAnIntakeAndCanRetry)
+    .then(testPanelFindsPastEmailForOneConfiguredIntake)
     .then(() => console.log('all fellowships view tests passed'))
     .catch(error => {
         console.error(error);

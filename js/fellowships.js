@@ -118,6 +118,8 @@ if (typeof document !== 'undefined') {
         let reload = false;
         let writing = false;
         let writeError = null;
+        let searching = null;
+        const historyFeedback = new Map();
 
         const node = (tag, className, text) => {
             const element = document.createElement(tag);
@@ -145,27 +147,69 @@ if (typeof document !== 'undefined') {
                 return value;
             });
 
+        const post = (path, body) => readToken().then(value => fetch(path, {
+            method: 'POST',
+            cache: 'no-store',
+            headers: {'Content-Type': 'application/json', 'X-Dashboard-Token': value},
+            body: JSON.stringify(body)
+        }));
+
+        function refreshAfterWrite() {
+            if (fetching) reload = true;
+            else load();
+        }
+
         function write(path, body, description) {
             if (writing) return;
             writing = true;
             writeError = null;
-            readToken()
-                .then(value => fetch(path, {
-                    method: 'POST',
-                    cache: 'no-store',
-                    headers: {'Content-Type': 'application/json', 'X-Dashboard-Token': value},
-                    body: JSON.stringify(body)
-                }))
+            post(path, body)
                 .then(response => {
                     if (!response.ok) throw new Error('HTTP ' + response.status);
-                    if (fetching) reload = true;
-                    else load();
+                    refreshAfterWrite();
                 })
                 .catch(error => {
                     writeError = 'The ' + description + ' was not saved (' + error.message + '). Try again.';
                     render();
                 })
                 .finally(() => { writing = false; });
+        }
+
+        async function findHistory(id, button, feedback) {
+            if (writing) return;
+            writing = true;
+            writeError = null;
+            searching = id;
+            historyFeedback.delete(id);
+            button.disabled = true;
+            feedback.textContent = 'Searching for past emails…';
+            let complete = false;
+            let message = 'Past email lookup did not complete. Refresh the shortlist before retrying.';
+            try {
+                const response = await post('/api/fellowships/history', {id});
+                if (response.status === 409) {
+                    message = 'Past email lookup is not configured for this intake.';
+                } else if (response.ok) {
+                    const report = await response.json();
+                    const fields = ['matched', 'updated', 'review', 'preserved', 'duplicates'];
+                    if (report?.ok === true && fields.every(key =>
+                        Number.isInteger(report[key]) && report[key] >= 0)) {
+                        message = report.matched === 0 ? 'No emails matched the configured subject.'
+                            : `Subject matches: ${report.matched}. Status updates: ${report.updated}. `
+                              + `Needs review: ${report.review}. Status kept: ${report.preserved}. `
+                              + `Already checked: ${report.duplicates}.`;
+                        complete = true;
+                    }
+                }
+            } catch {
+                // A missing response does not tell us whether the server made changes.
+            } finally {
+                historyFeedback.set(id, message);
+                searching = null;
+                writing = false;
+                if (complete) refreshAfterWrite();
+                else render();
+            }
         }
 
         function messageLink(url, label) {
@@ -261,6 +305,17 @@ if (typeof document !== 'undefined') {
                 choices.appendChild(button);
             });
             group.appendChild(choices);
+            if (item.history_available === true) {
+                const history = node('button', 'fellowship-choice', 'Find past emails');
+                history.type = 'button';
+                history.disabled = searching !== null;
+                const feedback = node('p', 'fellowship-provenance', searching === item.id
+                    ? 'Searching for past emails…' : historyFeedback.get(item.id) || '');
+                feedback.setAttribute('role', 'status');
+                history.addEventListener('click', () => findHistory(item.id, history, feedback));
+                choices.appendChild(history);
+                group.appendChild(feedback);
+            }
             group.appendChild(node('p', 'fellowship-provenance', provenanceText(view)));
             if (view.receiptUrl) {
                 group.appendChild(messageLink(view.receiptUrl, view.receiptDate
