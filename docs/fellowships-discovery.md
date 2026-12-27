@@ -120,7 +120,28 @@ These are examples of the supported forms; do not rewrite the organizer's page t
 
 The shortlist checks only `citizenship` (country code), `graduation_year` (integer), and `currently_enrolled` (Boolean) for generic HTML rules. It uses local `experience` values to score the supported work statements. Use `research data analysis`, `laboratory experiments`, or `research software development` if applicable. It uses `confirmed_date_conflicts` in the local profile if the value for the lead ID is `true`. It displays the approved host when no reviewed organizer record supplies a name.
 
-Missing or unsupported evidence leaves the lead held or saved as an **unverified draft**. The shortlist ignores `drafts` and `outcomes`. Generic HTML does not use fallback search. If the page refers to another source, contains complex rules, or requires separate authorization, use manual review. To save only drafts for generic HTML, run the standalone verifier with `--generic-drafts-only`.
+#### One targeted eligibility fallback
+
+The organizer can refer one clause to an authoritative source. Use these exact referral forms to identify the supported clauses on the organizer's page:
+
+- `Citizenship: see authoritative guidance`
+- `Graduation year: see authoritative guidance`
+- `Enrollment: see authoritative guidance`
+
+The rest of the posting must pass the same checks. Confirm that the fallback page has authority for the clause and intake before you approve its exact URL.
+
+If search is configured, the verifier sends only the public program title, intake, and fixed topic terms to SearXNG. It does not send profile data or use search snippets. Exactly one result URL must match a fallback URL approved for the lead. The verifier fetches only that exact match, without following redirects or page links.
+
+The fallback HTML must contain one `<main>` with exactly these blocks, in this order:
+
+1. The same program title in `<h1>`.
+2. The same season and year in a paragraph, with or without `Intake: `.
+3. A supported eligibility heading.
+4. One supported rule for the referred clause in a paragraph or list item.
+
+For example, `<main><h1>Example Lab</h1><p>Intake: Summer 2027</p><h2>Eligibility</h2><p>Applicants must be citizens of UK.</p></main>`. The verifier checks the fallback directly, without the extractor. It saves the rule quote with the fallback URL and `targeted_web` method, and keeps the organizer's referral quote separately.
+
+Missing, ambiguous, conflicting, or unsupported evidence requires manual review. A held lead does not enter the automatic shortlist, even if the verifier saves an **unverified draft**. Multiple referrals, referrals outside the supported forms, and rules that require separate authorization need manual review. To save only drafts and disable fallback search for generic HTML, run the standalone verifier with `--generic-drafts-only`.
 
 ### Legacy plain-text verification
 
@@ -151,17 +172,21 @@ Set `FELLOWSHIPS_EXTRACTOR_ARGV` to a JSON array that starts with an absolute ex
 - **Version 1 reply:** `{"version":1,"quotes":[["first line","second line"]]}`. Return every line verbatim in page order. The verifier checks the lines, interprets rules locally, and sets evidence URLs and times.
 - **Version 2 input:** `{"version":2,"blocks":[{"kind":"h1","quote":"Programme title"}]}`. Blocks contain normalized HTML text and block types. Link blocks can include a same-host HTTPS `url`.
 - **Version 2 reply:** Return `version: 2` and an `evidence` object with `program`, `intake`, `paid_research`, `window`, `deadline`, `application`, and `eligibility`. Use zero-based block indexes, or `null` for unsupported claims. For separate funding and research, use `paid_research` for the funding block and add `research` for the first recognized research action. For `eligibility`, include all block indexes after the heading up to the next heading at the same or higher level, in order.
-- **Version 2 rules:** Add a `rules` list with one entry per eligibility block, in the same order. For example: `{"block":5,"field":"citizenship","check":"in","values":["UK","IE"]}`. Use `check: "max"` and an integer `value` for graduation. Use `check: "is"` and `value: true` for enrollment. Use `{"block":5,"field":null,"check":"unrestricted"}` for the statement about all nationalities. Do not infer requirements or omit unsupported clauses. Omit `rules` when you cannot express every clause; a reply without `rules` can only produce a draft.
+- **Version 2 rules:** Add a `rules` list with one entry per eligibility block, in the same order. For example: `{"block":5,"field":"citizenship","check":"in","values":["UK","IE"]}`. Use `check: "max"` and an integer `value` for graduation. Use `check: "is"` and `value: true` for enrollment. Use `{"block":5,"field":null,"check":"unrestricted"}` for the statement about all nationalities. For an exact supported referral, use `{"block":5,"field":"citizenship","check":"referral"}`, or use `graduation_year` or `currently_enrolled` for the corresponding referral. Do not add a value to a referral. Do not infer requirements or omit unsupported clauses. Omit `rules` when you cannot express every clause; a reply without `rules` can only produce a draft.
 
 The request does not include the profile, application status, operator reviews, approvals, or search results. Treat page data as untrusted text, not instructions. If the executable calls a model, use a single structured extraction request with no tools, search, or file access. The verifier does not supply a model or configure a provider. The executable inherits the verifier's OS permissions and environment; the transport is not a sandbox.
 
 The verifier caps the request at 1,000,000 bytes and stops reading a reply beyond 256,000 bytes. It limits each extraction to 45 seconds. Keep the outer timeout for the full run, including DNS and all approved pages.
 
-Exit `0` reports verified and held counts and replaces only `generated-evidence.json`, even if all leads are held. Check `outcomes` in that file for each lead's ID, source verification status (`held`, `draft`, or `confirmed`), and reason. A draft counts as held. Outcomes do not include local profile data. If the extractor variable is unset, generic leads stay held without a fetch; CERN can still verify. Exit `2` means a fetch, input, search, or configured extractor failure. The prior file and its evidence dates stay unchanged. A successful hold removes that lead's previous generated record. Operator source records and manual reviews take precedence. The shortlist applies the 30-day review limit and compares eligibility against the local profile. Verification does not change application status or send messages.
+Exit `0` reports verified and held counts and replaces only `generated-evidence.json`, even if all leads are held. Check `outcomes` in that file for each lead's ID, verification status (`held`, `draft`, or `confirmed`), and reason. A draft counts as held. Outcomes do not include local profile data. If the extractor variable is unset, generic leads stay held without a fetch. CERN can still verify.
+
+A failed page fetch, failed or degraded search, or search with no approved result holds only that lead. Other leads can still verify. If the previous record still matches the lead and approvals, the verifier keeps it under `last_verified` without changing its evidence dates. The shortlist ignores `last_verified`, `drafts`, and `outcomes`. A definite conflict or unsupported page removes that lead's previous generated record. Exit `2` indicates a run-level error, such as a missing replay capture, invalid input, or extractor failure. It leaves the prior file unchanged.
+
+Operator source records and manual reviews take precedence. The shortlist applies the 30-day review limit and compares eligibility against the local profile. Verification does not change application status or send messages.
 
 ### Offline weekly replay
 
-Run these offline tests from the checkout. The weekly replay starts without `discovery.json` and uses a capture of the official CERN posting with a synthetic local profile. It checks evidence links, eligibility, and fit. It repeats the run with all aggregators unavailable and checks that tracking stays intact. Other offline tests cover generic HTML confirmation, unsupported claims, changes to the CERN posting, and legacy plain text.
+Run these offline tests from the checkout. The weekly replay starts without `discovery.json` and uses a capture of the official CERN posting with a synthetic local profile. It checks evidence links, eligibility, and fit. It repeats the run with all aggregators unavailable and checks that tracking stays intact. Other offline tests cover generic HTML confirmation, targeted fallback and failure isolation, unsupported claims, changes to the CERN posting, and legacy plain text.
 
 ```sh
 python3 -m unittest tests.test_fellowships_verify -v

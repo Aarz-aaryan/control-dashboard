@@ -37,6 +37,7 @@ REFERRALS = {
     'Citizenship: see authoritative guidance': ('citizenship', 'citizenship'),
     'Graduation year: see authoritative guidance': ('graduation-year', 'graduation_year'),
 }
+HTML_REFERRALS = {**REFERRALS, 'Enrollment: see authoritative guidance': ('enrollment', 'currently_enrolled')}
 
 
 def exact_https(url):
@@ -437,14 +438,71 @@ def html_requirement(line):
     return None
 
 
-def html_candidate(lead, url, stamp, blocks, claims, draft, proposal):
+def guidance_rule(lead, url, text, field):
+    if not isinstance(text, str) or len(text.encode('utf-8')) > HTML_LIMIT:
+        return None
+    parser = PromotionBlocks(url)
+    try:
+        parser.feed(text)
+        parser.close()
+    except ValueError:
+        return None
+    if (not parser.covered or parser.stack or parser.landmarks != 1 or not parser.finished
+            or parser.has_base or len(parser.blocks) != 4):
+        return None
+    title, intake, heading, clause = parser.blocks
+    label = intake_label(lead['intake'])
+    if (title != {'kind': 'h1', 'quote': lead['program']}
+            or intake['kind'] != 'p' or intake['quote'] not in {label, f'Intake: {label}'}
+            or heading['kind'] not in parser.headings - {'h1'}
+            or HTML_SECTIONS.get(heading['quote'].casefold()) != 'eligibility'
+            or clause['kind'] not in {'p', 'li'}):
+        return None
+    rule = html_requirement(clause['quote'])
+    if rule and (rule['field'] == field or (field == 'citizenship' and rule['check'] == 'unrestricted')):
+        return rule
+    return None
+
+
+class EvidenceUnavailable(Exception):
+    """An external check could not supply evidence for this run."""
+
+
+def checked_fetch(fetch, url):
+    try:
+        return fetch(url)
+    except (OSError, ValueError, HTTPException) as exc:
+        raise EvidenceUnavailable('Approved page fetch failed.') from exc
+
+
+def targeted_page(lead, approval, topic, fetch, search):
+    approved = approval.get('fallback', [])
+    if not approved or search is None:
+        return None
+    try:
+        urls, degraded = search(f"{lead['program']} {intake_label(lead['intake'])}", topic)
+    except (OSError, ValueError, HTTPException, RecursionError) as exc:
+        raise EvidenceUnavailable('Targeted search failed.') from exc
+    if degraded:
+        raise EvidenceUnavailable('Targeted search reported unresponsive engines.')
+    matches = set(approved).intersection(urls)
+    if not matches:
+        raise EvidenceUnavailable('Targeted search returned no approved result.')
+    if len(matches) != 1:
+        return None
+    url = matches.pop()
+    return url, checked_fetch(fetch, url)
+
+
+def html_candidate(lead, approval, stamp, blocks, claims, draft, proposal, fetch, search, clock):
     """Interpret every posting block independently of the model's selections."""
+    url = approval['official']
     section = 'overview'
     observed = {}
     eligibility, rules, fit = [], [], {}
     research_actions = []
     seen_fields = set()
-    deadline = window = None
+    deadline = window = gap = None
     separate_funding = False
     for i, block in enumerate(blocks):
         kind, line = block['kind'], block['quote']
@@ -456,7 +514,13 @@ def html_candidate(lead, url, stamp, blocks, claims, draft, proposal):
                 return None
             continue
         elif section == 'eligibility':
-            rule = html_requirement(line) if kind in {'p', 'li'} else None
+            if kind not in {'p', 'li'}:
+                return None
+            rule = html_requirement(line)
+            if rule is None and gap is None and line in HTML_REFERRALS:
+                topic, field = HTML_REFERRALS[line]
+                gap = len(rules), topic
+                rule = {'label': line, 'field': field, 'check': 'referral'}
             if not rule or rule['field'] in seen_fields:
                 return None
             seen_fields.add(rule['field'])
@@ -525,6 +589,18 @@ def html_candidate(lead, url, stamp, blocks, claims, draft, proposal):
         return None
     for rule, proof in zip(rules, grounded['eligibility']):
         rule['evidence'] = proof
+    if gap is not None:
+        index, topic = gap
+        result = targeted_page(lead, approval, topic, fetch, search)
+        if result is None:
+            return None
+        fallback_url, text = result
+        rule = guidance_rule(lead, fallback_url, text, rules[index]['field'])
+        if rule is None:
+            return None
+        rule['evidence'] = {**evidence(fallback_url, rule['label'], clock()), 'method': 'targeted_web'}
+        rule['referral_evidence'] = rules[index]['evidence']
+        rules[index] = rule
     host = exact_https(url)
     return {
         'id': lead['id'], 'title': lead['program'], 'organisation': host,
@@ -541,7 +617,8 @@ def html_candidate(lead, url, stamp, blocks, claims, draft, proposal):
     }
 
 
-def html_draft(lead, url, text, stamp, argv):
+def html_draft(lead, approval, text, stamp, argv, fetch, search, clock):
+    url = approval['official']
     if len(text.encode('utf-8')) > HTML_LIMIT:
         return None
     parser = PromotionBlocks(url)
@@ -596,7 +673,7 @@ def html_draft(lead, url, text, stamp, argv):
     draft = {'id': lead['id'], 'status': 'unverified', 'evidence': grounded}
     record = None
     if parser.covered and not parser.stack and 'rules' in result:
-        record = html_candidate(lead, url, stamp, blocks, claims, draft, result['rules'])
+        record = html_candidate(lead, approval, stamp, blocks, claims, draft, result['rules'], fetch, search, clock)
     return draft, record
 
 
@@ -669,17 +746,10 @@ def candidate(lead, approval, lines, stamp, fetch, search, clock):
     fallback_text = None
     if gap:
         topic, field, referral = gap
-        approved = approval.get('fallback', [])
-        if not approved or search is None:
+        result = targeted_page(lead, approval, topic, fetch, search)
+        if result is None:
             return None
-        urls, degraded = search(f'{title} {intake_label(intake)}', topic)
-        if degraded:
-            raise ValueError('targeted search reported unresponsive engines')
-        matches = set(approved).intersection(urls)
-        if len(matches) != 1:
-            return None
-        fallback_url = matches.pop()
-        fallback_text = fetch(fallback_url)
+        fallback_url, fallback_text = result
         fallback_stamp = clock()
         fallback_lines = page_lines(fallback_text)
         if len(fallback_lines) != 3 or fallback_lines[:2] != [lines[0], lines[2]]:
@@ -770,6 +840,36 @@ def read_json(path):
     return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_keys)
 
 
+def last_verified(path, unavailable, leads, approvals):
+    """Keep the last verified snapshot out of the shortlist during an outage."""
+    if not unavailable:
+        return []
+    try:
+        previous = read_json(path)
+    except (FileNotFoundError, ValueError, RecursionError):
+        return []
+    if not isinstance(previous, dict):
+        return []
+    retained = {}
+    for key in ('last_verified', 'opportunities'):
+        records = previous.get(key)
+        if not isinstance(records, list):
+            continue
+        for record in records:
+            lead_id = record.get('id') if isinstance(record, dict) else None
+            if not isinstance(lead_id, str) or lead_id not in unavailable:
+                continue
+            lead, approval = leads[lead_id], approvals[lead_id]
+            sources = [approval['official'], *approval.get('fallback', [])]
+            rules = record.get('requirements')
+            if (record.get('official_url') == sources[0] and record.get('title') == lead.get('program')
+                    and record.get('intake') == lead.get('intake') and isinstance(rules, list) and rules
+                    and all(isinstance(rule, dict) and isinstance(rule.get('evidence'), dict)
+                            and rule['evidence'].get('source_url') in sources for rule in rules)):
+                retained[lead_id] = record
+    return list(retained.values())
+
+
 def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts_only=False):
     approvals = read_json(directory / APPROVALS)
     if not isinstance(approvals, dict) or len(approvals) > LEAD_LIMIT:
@@ -794,6 +894,7 @@ def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts
             raise ValueError('duplicate discovery lead ID')
         leads[lead['id']] = lead
     records, texts, drafts = [], [], []
+    unavailable = set()
     outcomes = {lead_id: ('held', 'Unapproved: add an exact official URL after review.') for lead_id in leads}
     confirmed = ('confirmed', 'Official source evidence confirmed; applicant eligibility is checked separately.')
     unsupported = ('held', 'Official evidence changed or unsupported; review the approved page.')
@@ -803,55 +904,57 @@ def run(directory, fetch, search, clock, *, no_legacy_text=False, generic_drafts
         if lead_id not in leads:
             continue
         url = approval['official']
-        if lead_id == OPENLAB_ID or url == OPENLAB_URL:
-            if lead_id == OPENLAB_ID and approval == {'official': OPENLAB_URL}:
-                text = fetch(url)
-                if record := openlab_candidate(leads[lead_id], text, clock()):
+        openlab = lead_id == OPENLAB_ID or url == OPENLAB_URL
+        if openlab and not (lead_id == OPENLAB_ID and approval == {'official': OPENLAB_URL}):
+            outcomes[lead_id] = ('held', 'CERN Openlab approval must match the exact lead ID and URL with no fallback.')
+            continue
+        if not openlab:
+            if extractor_config is None:
+                outcomes[lead_id] = ('held', f'No extractor configured; set {EXTRACTOR_ENV} to check this lead.')
+                continue
+            if argv is None:
+                argv = json.loads(extractor_config)
+                if (not isinstance(argv, list) or not argv or not all(isinstance(arg, str) and arg for arg in argv)
+                        or not os.path.isabs(argv[0])):
+                    raise ValueError(f'set {EXTRACTOR_ENV} to a JSON argv array with an absolute executable')
+        try:
+            text = checked_fetch(fetch, url)
+            stamp = clock()
+            outcomes[lead_id] = unsupported
+            if openlab:
+                if record := openlab_candidate(leads[lead_id], text, stamp):
                     records.append(record)
                     outcomes[lead_id] = confirmed
-                else:
-                    outcomes[lead_id] = unsupported
-            else:
-                outcomes[lead_id] = ('held', 'CERN Openlab approval must match the exact lead ID and URL with no fallback.')
-            continue
-        if extractor_config is None:
-            outcomes[lead_id] = ('held', f'No extractor configured; set {EXTRACTOR_ENV} to check this lead.')
-            continue
-        if argv is None:
-            argv = json.loads(extractor_config)
-            if (not isinstance(argv, list) or not argv or not all(isinstance(arg, str) and arg for arg in argv)
-                    or not os.path.isabs(argv[0])):
-                raise ValueError(f'set {EXTRACTOR_ENV} to a JSON argv array with an absolute executable')
-        text = fetch(url)
-        stamp = clock()
-        outcomes[lead_id] = unsupported
-        if isinstance(text, str) and text.lstrip('\ufeff \r\n\t').startswith('<'):
-            if checked := html_draft(leads[lead_id], url, text, stamp, argv):
-                draft, record = checked
-                if record and not generic_drafts_only:
-                    records.append(record)
-                    outcomes[lead_id] = confirmed
-                else:
-                    drafts.append(draft)
-                    reason = ('Draft-only mode; automatic promotion disabled.' if generic_drafts_only
-                              else 'HTML draft only; review unsupported or unconfirmed source claims.')
-                    outcomes[lead_id] = ('draft', reason)
-            continue
-        if no_legacy_text or generic_drafts_only:
-            outcomes[lead_id] = ('held', 'This verification mode does not promote legacy plain text.')
-            continue
-        checked = candidate(leads[lead_id], approval, page_lines(text), stamp, fetch, search, clock)
-        if checked is not None:
-            record, fallback_text = checked
-            records.append(record)
-            outcomes[lead_id] = confirmed
-            texts.append(text)
-            if fallback_text is not None:
-                texts.append(fallback_text)
+            elif isinstance(text, str) and text.lstrip('\ufeff \r\n\t').startswith('<'):
+                if checked := html_draft(leads[lead_id], approval, text, stamp, argv, fetch,
+                                         None if generic_drafts_only else search, clock):
+                    draft, record = checked
+                    if record and not generic_drafts_only:
+                        records.append(record)
+                        outcomes[lead_id] = confirmed
+                    else:
+                        drafts.append(draft)
+                        reason = ('Draft-only mode; automatic promotion disabled.' if generic_drafts_only
+                                  else 'HTML draft only; review unsupported or unconfirmed source claims.')
+                        outcomes[lead_id] = ('draft', reason)
+            elif no_legacy_text or generic_drafts_only:
+                outcomes[lead_id] = ('held', 'This verification mode does not promote legacy plain text.')
+            elif checked := candidate(leads[lead_id], approval, page_lines(text), stamp, fetch, search, clock):
+                record, fallback_text = checked
+                records.append(record)
+                outcomes[lead_id] = confirmed
+                texts.append(text)
+                if fallback_text is not None:
+                    texts.append(fallback_text)
+        except EvidenceUnavailable as exc:
+            unavailable.add(lead_id)
+            outcomes[lead_id] = ('held', f'{exc} Needs review.')
     if texts:
         extract(texts, argv)
-    write_private_json(directory / GENERATED_FILE, {
+    path = directory / GENERATED_FILE
+    write_private_json(path, {
         'opportunities': records, 'drafts': drafts,
+        'last_verified': last_verified(path, unavailable, leads, approvals),
         'outcomes': [{'id': lead_id, 'status': status, 'reason': reason}
                      for lead_id, (status, reason) in outcomes.items()],
     })

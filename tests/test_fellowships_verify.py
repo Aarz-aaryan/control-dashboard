@@ -1,4 +1,5 @@
 from http.client import HTTPResponse, HTTPSConnection
+from contextlib import redirect_stdout
 import io
 import json
 import os
@@ -9,10 +10,11 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 
 from fellowships import load_shortlist
 from fellowships_status import attach_status, set_status
-from fellowships_verify import fetch_page
+from fellowships_verify import fetch_page, main as verify_main
 
 
 class ApprovedTransport(unittest.TestCase):
@@ -170,6 +172,181 @@ class WeeklyVerification(unittest.TestCase):
         self.assertEqual(self.shortlist()['counts']['unresolved'], 1)
         self.put('profile.json', {'citizenship': 'UK', 'graduation_year': 2029})
         self.assertEqual(self.shortlist()['counts']['ineligible'], 1)
+
+    def setup_html_referral(self):
+        self.setup_organizer_html()
+        self.fallback = 'https://agency.example/2027/lab'
+        self.approve(fallback=[self.fallback])
+        self.referral = 'Citizenship: see authoritative guidance'
+        self.rule = 'Applicants must be citizens of UK.'
+        self.page = self.page.replace('Applicants must be citizens of UK or IE.', self.referral)
+        self.guidance = ('<main><h1>Example Lab</h1><p>Intake: Summer 2027</p>'
+                         f'<h2>Eligibility</h2><p>{self.rule}</p></main>')
+
+    def test_weekly_confirms_one_authoritative_html_rule_and_checks_the_profile_locally(self):
+        self.setup_html_referral()
+        self.put('replay.json', {'pages': {self.url: self.page, self.fallback: self.guidance}, 'search': {
+            'eligibility citizenship': [self.fallback + '?other=1', 'https://unapproved.example/', self.fallback],
+        }})
+        self.put('status.json', {'operator state': 'untouched'})
+        self.put('reviewed.json', {'opportunities': []})
+        protected = ('status.json', 'reviewed.json', 'profile.json', 'verification-approvals.json', 'replay.json')
+        before = {name: (self.directory / name).read_bytes() for name in protected}
+        argv = json.dumps([sys.executable, str(self.stub.resolve()), 'html-proposal'])
+        with patch.dict(os.environ, {'FELLOWSHIPS_EXTRACTOR_ARGV': argv,
+                                     'FELLOWSHIPS_SEARXNG_URL': 'http://127.0.0.1:1/no-replay-network'}):
+            result = self.run_composed_weekly(self.stub.parent / 'discovery')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['verified'], 1)
+        entry, = self.shortlist()['open']
+        self.assertTrue(entry['ready_to_apply'])
+        self.assertEqual(entry['eligibility'][0]['evidence'], {
+            'source_url': self.fallback, 'quote': self.rule, 'method': 'targeted_web',
+            'retrieved_at': '2027-01-01T00:00:00+00:00',
+        })
+        self.assertEqual(entry['eligibility'][1]['evidence']['source_url'], self.url)
+        record, = json.loads((self.directory / 'generated-evidence.json').read_bytes())['opportunities']
+        self.assertEqual(record['requirements'][0]['referral_evidence']['quote'], self.referral)
+        self.assertEqual({name: (self.directory / name).read_bytes() for name in protected}, before)
+        self.put('profile.json', {'citizenship': 'IE', 'graduation_year': 2028})
+        self.assertEqual(self.shortlist()['counts']['ineligible'], 1)
+
+    def test_html_referral_can_resolve_graduation_year(self):
+        self.setup_html_referral()
+        self.setup_organizer_html()
+        posting = self.page.replace('Applicants must graduate by 2028.', 'Graduation year: see authoritative guidance')
+        guidance = self.guidance.replace(self.rule, 'Applicants must graduate by 2027.')
+        self.put('profile.json', {'citizenship': 'UK', 'graduation_year': 2027})
+        result = self.run_weekly(mode='html-proposal', flags=['--no-legacy-text'],
+                                 pages={self.url: posting, self.fallback: guidance},
+                                 search={'eligibility graduation year': [self.fallback]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entry, = self.shortlist()['open']
+        self.assertEqual(entry['eligibility'][1]['evidence']['source_url'], self.fallback)
+        self.put('profile.json', {'citizenship': 'UK', 'graduation_year': 2028})
+        self.assertEqual(self.shortlist()['counts']['ineligible'], 1)
+
+    def test_html_referral_can_resolve_current_enrollment(self):
+        self.setup_html_referral()
+        self.setup_organizer_html()
+        posting = self.page.replace('Applicants must graduate by 2028.', 'Enrollment: see authoritative guidance')
+        guidance = self.guidance.replace(self.rule, 'Applicants must be currently enrolled students.')
+        self.put('profile.json', {'citizenship': 'UK', 'currently_enrolled': True})
+        result = self.run_weekly(mode='html-proposal', flags=['--no-legacy-text'],
+                                 pages={self.url: posting, self.fallback: guidance},
+                                 search={'eligibility enrollment': [self.fallback]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entry, = self.shortlist()['open']
+        self.assertEqual(entry['eligibility'][1]['evidence']['source_url'], self.fallback)
+        self.put('profile.json', {'citizenship': 'UK', 'currently_enrolled': False})
+        self.assertEqual(self.shortlist()['counts']['ineligible'], 1)
+
+    def test_html_referral_holds_when_the_source_is_absent_ambiguous_or_conflicting(self):
+        self.setup_html_referral()
+        other = 'https://agency.example/2027/other'
+        self.approve(fallback=[self.fallback, other])
+        for name, urls, body in (
+            ('no results', [], None),
+            ('unapproved path', [self.fallback + '/other'], None),
+            ('ambiguous approved results', [self.fallback, other], None),
+            ('no usable HTML body', [self.fallback], None),
+            ('wrong intake', [self.fallback], self.guidance.replace('Summer 2027', 'Summer 2028')),
+            ('wrong program', [self.fallback], self.guidance.replace('Example Lab', 'Other Lab')),
+            ('wrong field', [self.fallback], self.guidance.replace(self.rule, 'Applicants must graduate by 2028.')),
+            ('unsupported rule', [self.fallback], self.guidance.replace(self.rule, 'Only UK residents can apply.')),
+            ('conflicting rules', [self.fallback], self.guidance.replace('</main>', '<p>Citizenship: FR</p></main>')),
+            ('hidden exception', [self.fallback], self.guidance.replace('</main>', '<aside>Except UK.</aside></main>')),
+        ):
+            with self.subTest(name=name):
+                pages = {self.url: self.page}
+                if urls == [self.fallback]:
+                    pages[self.fallback] = body
+                result = self.run_weekly(mode='html-proposal', pages=pages, search={'eligibility citizenship': urls})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {'verified': 0, 'held': 1})
+                self.assertEqual(self.shortlist()['open'], [])
+
+    def test_html_referral_does_not_search_without_one_supported_gap(self):
+        self.setup_html_referral()
+        for posted, mode, flags in (
+            (self.page.replace('Applicants must graduate by 2028.', 'Graduation year: see authoritative guidance'),
+             'html-proposal', ()),
+            (self.page.replace('</ul>', '<li>Citizenship: FR</li></ul>'), 'html-proposal', ()),
+            (self.page, 'html-proposal-omit', ()),
+            (self.page, 'html-proposal', ('--generic-drafts-only',)),
+        ):
+            with self.subTest(mode=mode, flags=flags, page=posted):
+                result = self.run_weekly(mode=mode, pages={self.url: posted}, flags=flags,
+                                         search={'eligibility citizenship': [self.fallback]})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.shortlist()['open'], [])
+
+    def test_search_uses_only_public_terms_and_never_treats_snippets_as_evidence(self):
+        self.setup_html_referral()
+        argv = json.dumps([sys.executable, str(self.stub.resolve()), 'html-proposal'])
+        search = Mock()
+        search.open.return_value = io.BytesIO(json.dumps({'results': [
+            {'url': self.fallback + '?other=1', 'content': self.rule},
+            {'url': self.fallback, 'content': self.rule},
+        ]}).encode())
+        pages = {self.url: self.page, self.fallback: self.guidance.replace(self.rule, 'Only UK residents can apply.')}
+        fetch = Mock(side_effect=pages.__getitem__)
+        with (patch.dict(os.environ, {'FELLOWSHIPS_EXTRACTOR_ARGV': argv,
+                                     'FELLOWSHIPS_SEARXNG_URL': 'http://search.example/search'}),
+              patch('fellowships_verify.fetch_page', fetch),
+              patch('fellowships_research.build_opener', return_value=search), redirect_stdout(io.StringIO())):
+            self.assertEqual(verify_main(['--data-dir', str(self.directory), '--no-legacy-text']), 0)
+        search.open.assert_called_once()
+        self.assertEqual(parse_qs(urlsplit(search.open.call_args.args[0].full_url).query), {
+            'q': ['"Example Lab Summer 2027" eligibility citizenship'], 'format': ['json'],
+        })
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [self.url, self.fallback])
+        output = json.loads((self.directory / 'generated-evidence.json').read_bytes())
+        self.assertEqual(output['opportunities'], [])
+        self.assertEqual(self.shortlist()['open'], [])
+
+    def test_external_failure_preserves_last_verified_evidence_without_blocking_openlab(self):
+        self.setup_html_referral()
+        official, posting = self.url, self.page
+        result = self.run_weekly(mode='html-proposal', pages={official: posting, self.fallback: self.guidance},
+                                 search={'eligibility citizenship': [self.fallback]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        generated = self.directory / 'generated-evidence.json'
+        previous, = json.loads(generated.read_bytes())['opportunities']
+        discovery = json.loads((self.directory / 'discovery.json').read_bytes())
+        self.setup_openlab()
+        discovery['leads'] += json.loads((self.directory / 'discovery.json').read_bytes())['leads']
+        self.put('discovery.json', discovery)
+        self.put('verification-approvals.json', {
+            previous['id']: {'official': official, 'fallback': [self.fallback]},
+            self.openlab_id: {'official': self.url},
+        })
+        argv = json.dumps([sys.executable, str(self.stub.resolve()), 'html-proposal'])
+        for failure in ('no results', 'search timeout', 'degraded search', 'fallback timeout', 'official timeout'):
+            with self.subTest(failure=failure):
+                def fetch(url):
+                    if ((url == self.fallback and failure == 'fallback timeout')
+                            or (url == official and failure == 'official timeout')):
+                        raise TimeoutError('unavailable')
+                    return {official: posting, self.url: self.page}[url]
+
+                search_result = ([], False) if failure == 'no results' else (
+                    [self.fallback], failure == 'degraded search')
+                search = Mock(return_value=search_result,
+                              side_effect=TimeoutError('unavailable') if failure == 'search timeout' else None)
+                with (patch.dict(os.environ, {'FELLOWSHIPS_EXTRACTOR_ARGV': argv,
+                                             'FELLOWSHIPS_SEARXNG_URL': 'http://search.example/search'}),
+                      patch('fellowships_verify.fetch_page', side_effect=fetch) as transport,
+                      patch('fellowships_verify.search_public', search), redirect_stdout(io.StringIO())):
+                    self.assertEqual(verify_main(['--data-dir', str(self.directory), '--no-legacy-text']), 0)
+                self.assertIn(self.url, [call.args[0] for call in transport.call_args_list])
+                output = json.loads(generated.read_bytes())
+                self.assertEqual(output['last_verified'], [previous])
+                outcome = next(item for item in output['outcomes'] if item['id'] == previous['id'])
+                self.assertEqual(outcome['status'], 'held')
+                self.assertIn('Needs review', outcome['reason'])
+                self.assertEqual([record['id'] for record in output['opportunities']], [self.openlab_id])
+                self.assertEqual([item['id'] for item in self.shortlist()['open']], [self.openlab_id])
 
     def test_operators_can_keep_supported_html_in_draft_only_mode(self):
         self.setup_organizer_html()

@@ -35,12 +35,21 @@ if request['version'] == 2:
             'window': next(q for q in quotes if q.startswith('Applications are')),
             'deadline': 'Application deadline (UTC): 2027-02-10', 'application': 'Apply now',
         }.items()}
-        claims['eligibility'] = [next(i for i, q in enumerate(quotes) if q.startswith('Applicants must')
-                                      and 'citizens of' in q),
-                                 quotes.index('Applicants must graduate by 2028.')]
+        citizenship_referral = 'Citizenship: see authoritative guidance'
+        graduation_referral = 'Graduation year: see authoritative guidance'
+        citizenship = next(i for i, q in enumerate(quotes) if q == citizenship_referral
+                           or (q.startswith('Applicants must') and 'citizens of' in q))
+        enrollment_referral = 'Enrollment: see authoritative guidance'
+        second = next(i for i, q in enumerate(quotes)
+                      if q in {graduation_referral, enrollment_referral, 'Applicants must graduate by 2028.'})
+        claims['eligibility'] = [citizenship, second]
         rules = [
-            {'block': claims['eligibility'][0], 'field': 'citizenship', 'check': 'in', 'values': ['UK', 'IE']},
-            {'block': claims['eligibility'][1], 'field': 'graduation_year', 'check': 'max', 'value': 2028},
+            {'block': citizenship, 'field': 'citizenship', **(
+                {'check': 'referral'} if quotes[citizenship] == citizenship_referral
+                else {'check': 'in', 'values': ['UK', 'IE']})},
+            {'block': second, 'field': 'currently_enrolled' if quotes[second] == enrollment_referral
+             else 'graduation_year', **({'check': 'referral'} if quotes[second] in {
+                 enrollment_referral, graduation_referral} else {'check': 'max', 'value': 2028})},
         ]
         if sys.argv[1] == 'html-proposal-omit':
             rules.pop()
