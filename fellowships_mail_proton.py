@@ -23,8 +23,10 @@ import json
 import os
 import sys
 from datetime import datetime, timezone
+from functools import partial
 from urllib.parse import quote
 
+import fellowships_classify
 import fellowships_mail
 
 DEFAULT_LABEL = "inbox"
@@ -169,6 +171,8 @@ def main(argv=None, *, open_client=None, now=None, out=None, err=None):
     parser.add_argument("--data-dir", help="the folder that holds source.json and status.json")
     parser.add_argument("--label", help="the Proton label to read (default: " + DEFAULT_LABEL + ")")
     parser.add_argument("--session", help="the ProtonLite session file to use")
+    parser.add_argument("--mistral-fallback", action="store_true",
+                        help="send redacted unclear application mail to Mistral (requires MISTRAL_API_KEY)")
     args = parser.parse_args(argv)
 
     report = sys.stdout if out is None else out
@@ -176,6 +180,14 @@ def main(argv=None, *, open_client=None, now=None, out=None, err=None):
     opener = proton_client if open_client is None else open_client
     session = args.session or os.environ.get(SESSION_ENV) or None
     label = args.label or os.environ.get(LABEL_ENV) or DEFAULT_LABEL
+
+    classifier = None
+    if args.mistral_fallback:
+        api_key = os.environ.get("MISTRAL_API_KEY", "").strip()
+        if not api_key:
+            problems.write("--mistral-fallback requires MISTRAL_API_KEY\n")
+            return 1
+        classifier = partial(fellowships_classify.classify_mistral, api_key=api_key)
 
     try:
         adapter = ProtonInbox(opener(session), label=label)
@@ -194,7 +206,8 @@ def main(argv=None, *, open_client=None, now=None, out=None, err=None):
             json.dump(document, report, indent=2, sort_keys=True)
             report.write("\n")
             return 0
-        intake = fellowships_mail.run_intake(adapter, data_dir=args.data_dir, now=now)
+        intake = fellowships_mail.run_intake(adapter, data_dir=args.data_dir, now=now,
+                                             classifier=classifier)
     except Exception as error:
         problems.write("fellowships intake failed: " + type(error).__name__
                        + ": " + str(error) + "\n")

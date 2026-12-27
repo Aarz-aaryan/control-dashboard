@@ -15,6 +15,7 @@ Serves:
   GET  /api/missions/state    -> proxied to 127.0.0.1:8001 (read-only, no token)
   POST /api/missions/<action> -> proxied to 127.0.0.1:8001, requires X-Dashboard-Token
   POST /api/fellowships/status -> set one application status, requires X-Dashboard-Token
+  POST /api/fellowships/review -> link or dismiss one email, requires X-Dashboard-Token
 
 Usage:
   dashboard_server.py [--bind 100.100.35.6] [--port 8000] [--directory DIR]

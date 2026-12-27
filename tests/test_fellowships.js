@@ -207,7 +207,8 @@ const PANEL_IDS = [
     'fellowships-status',
     'fellowships-summary',
     'fellowships-open',
-    'fellowships-later'
+    'fellowships-later',
+    'fellowships-review'
 ];
 
 function runPanel(fetchImpl) {
@@ -514,6 +515,81 @@ function testPanelReportsAFailedStatusWrite() {
     });
 }
 
+async function testPanelLinksReviewToTheSelectedIntake() {
+    const served = clone(okPayload);
+    served.review = [{message_id: 'm-1', kind: 'reply', state: 'needs_review',
+        link: RECEIPT_LINK, received_at: '2026-12-26T08:00:00Z',
+        candidates: [served.open[0].id, served.later[0].id],
+        suggestion: 'interview', suggestion_source: 'model'}];
+    const posts = [];
+    const {elements} = runPanel(async (url, options) => {
+        if (url === '/api/token') return {ok: true, text: async () => 'test-token'};
+        if (options.method === 'POST') {
+            posts.push([url, options.headers['X-Dashboard-Token'], JSON.parse(options.body)]);
+            served.review = [];
+            served.later[0].application = {status: 'heard_back', source: 'email'};
+        }
+        return {ok: true, json: async () => served};
+    });
+    await settle();
+    const list = elements['fellowships-review'];
+    assert.match(textOf(list), /Possible outcome: Interview \(model suggestion\)/);
+    assert.match(textOf(list), /Autumn Laboratory Placement.*Autumn 2027/);
+    const find = predicate => {
+        let match;
+        walk(list, item => { if (predicate(item)) match = item; });
+        return match;
+    };
+    assert.ok(find(item => item.href === RECEIPT_LINK));
+    const select = find(item => item.attributes['aria-label'] === 'Select an intake to link');
+    const link = find(item => item.textContent === 'Link to intake');
+    link.click();
+    assert.deepStrictEqual(posts, [], 'linking requires an explicit intake selection');
+    select.value = 'autumn-2027-institute';
+    link.click();
+    await settle();
+    assert.deepStrictEqual(posts, [['/api/fellowships/review', 'test-token', {
+        id: 'm-1', action: 'link', opportunity: 'autumn-2027-institute'
+    }]]);
+    assert.match(textOf(list), /No emails need review/);
+    assert.match(textOf(elements['fellowships-later'].children[0]), /Heard back/);
+}
+
+async function testPanelDismissesWithoutAnIntakeAndCanRetry() {
+    const served = {...clone(okPayload), open: [], later: [], review: [{
+        message_id: 'm-2', state: 'needs_review', kind: 'unclear', link: 'javascript:alert(1)'
+    }]};
+    const posts = [];
+    const {elements} = runPanel(async (url, options) => {
+        if (url === '/api/token') return {ok: true, text: async () => 'test-token'};
+        if (options.method === 'POST') {
+            posts.push([url, options.headers['X-Dashboard-Token'], JSON.parse(options.body)]);
+            if (posts.length === 1) return {ok: false, status: 500};
+            served.review = [];
+        }
+        return {ok: true, json: async () => served};
+    });
+    await settle();
+    const list = elements['fellowships-review'];
+    const dismiss = () => {
+        let button;
+        walk(list, item => {
+            assert.doesNotMatch(item.href, /^javascript:/);
+            if (item.textContent === 'Dismiss') button = item;
+        });
+        button.click();
+    };
+    dismiss();
+    await settle();
+    assert.match(textOf(elements['fellowships-status']), /review change was not saved/);
+    dismiss();
+    await settle();
+    assert.deepStrictEqual(posts, Array(2).fill(['/api/fellowships/review', 'test-token', {
+        id: 'm-2', action: 'dismiss'
+    }]));
+    assert.match(textOf(list), /No emails need review/);
+}
+
 testOkViewKeepsBothBuckets();
 testFailClosed();
 testStaleCaptureFailsClosed();
@@ -531,6 +607,8 @@ Promise.resolve()
     .then(testPanelShowsAReplyOutcome)
     .then(testPanelMarksAnApplicationApplied)
     .then(testPanelReportsAFailedStatusWrite)
+    .then(testPanelLinksReviewToTheSelectedIntake)
+    .then(testPanelDismissesWithoutAnIntakeAndCanRetry)
     .then(() => console.log('all fellowships view tests passed'))
     .catch(error => {
         console.error(error);

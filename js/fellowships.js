@@ -115,6 +115,7 @@ if (typeof document !== 'undefined') {
         let data = null;
         let failed = false;
         let fetching = false;
+        let reload = false;
         let writing = false;
         let writeError = null;
 
@@ -144,34 +145,101 @@ if (typeof document !== 'undefined') {
                 return value;
             });
 
-        function sendStatus(identifier, status) {
-            return readToken()
-                .then(value => fetch('/api/fellowships/status', {
-                    method: 'POST',
-                    cache: 'no-store',
-                    headers: {'Content-Type': 'application/json', 'X-Dashboard-Token': value},
-                    body: JSON.stringify({id: identifier, status})
-                }))
-                .then(response => {
-                    if (!response.ok) throw new Error('status ' + response.status);
-                    return response.json();
-                });
-        }
-
-        function mark(item, status) {
+        function write(path, body, description) {
             if (writing) return;
             writing = true;
             writeError = null;
-            sendStatus(item.id, status)
-                .then(() => {
-                    writing = false;
-                    load();
+            readToken()
+                .then(value => fetch(path, {
+                    method: 'POST',
+                    cache: 'no-store',
+                    headers: {'Content-Type': 'application/json', 'X-Dashboard-Token': value},
+                    body: JSON.stringify(body)
+                }))
+                .then(response => {
+                    if (!response.ok) throw new Error('HTTP ' + response.status);
+                    if (fetching) reload = true;
+                    else load();
                 })
                 .catch(error => {
-                    writing = false;
-                    writeError = 'The status change was not saved (' + error.message + '). Try again.';
+                    writeError = 'The ' + description + ' was not saved (' + error.message + '). Try again.';
                     render();
-                });
+                })
+                .finally(() => { writing = false; });
+        }
+
+        function messageLink(url, label) {
+            const link = node('a', 'fellowship-receipt', label);
+            link.href = url;
+            link.setAttribute('target', '_blank');
+            link.setAttribute('rel', 'noopener noreferrer');
+            return link;
+        }
+
+        function renderReview(items) {
+            const list = document.getElementById('fellowships-review');
+            if (!list) return;
+            list.replaceChildren();
+            if (!data || data.review_error || !Array.isArray(data.review)) {
+                list.appendChild(node('p', 'fellowship-meta', 'Email review is unavailable.'));
+                return;
+            }
+            const pending = data.review.filter(record => record && record.state === 'needs_review'
+                && typeof record.message_id === 'string');
+            if (!pending.length) list.appendChild(node('p', 'fellowship-meta', 'No emails need review.'));
+            pending.forEach(record => {
+                const row = node('article', 'fellowship-card');
+                const kind = record.kind === 'receipt' ? 'Application receipt'
+                    : record.kind === 'reply' ? 'Application reply' : 'Unclear application email';
+                const receipt = {receipt: record};
+                const date = receiptDay(receipt);
+                row.appendChild(node('h4', 'fellowship-title', date ? kind + ' | ' + date : kind));
+                const url = receiptLink(receipt);
+                if (url) row.appendChild(messageLink(url, 'Open the email'));
+                const suggestion = OUTCOME_LABELS.find(option => option.value === record.suggestion);
+                if (suggestion) row.appendChild(node('p', 'fellowship-meta',
+                    'Possible outcome: ' + suggestion.label
+                    + (record.suggestion_source === 'model' ? ' (model suggestion)' : '')));
+                if (record.fallback_failed) {
+                    row.appendChild(node('p', 'fellowship-meta', 'No classifier result. Check the email.'));
+                }
+                if (record.kind === 'unclear') {
+                    row.appendChild(node('p', 'fellowship-meta', 'Linking this email does not change application status.'));
+                }
+                const controls = node('div', 'fellowship-choices fellowship-application');
+                if (items.length) {
+                    const select = node('select', 'fellowship-choice');
+                    select.setAttribute('aria-label', 'Select an intake to link');
+                    const placeholder = node('option', null, 'Select an intake');
+                    placeholder.value = '';
+                    select.appendChild(placeholder);
+                    const candidates = Array.isArray(record.candidates) ? record.candidates : [];
+                    items.forEach(item => {
+                        const option = node('option', null, [item.title, item.intake, item.organisation]
+                            .filter(Boolean).join(' | ') + (candidates.includes(item.id) ? ' (possible match)' : ''));
+                        option.value = item.id;
+                        select.appendChild(option);
+                    });
+                    const link = node('button', 'fellowship-choice', 'Link to intake');
+                    link.type = 'button';
+                    link.disabled = true;
+                    select.addEventListener('change', () => { link.disabled = !select.value; });
+                    link.addEventListener('click', () => {
+                        if (!select.value) return;
+                        write('/api/fellowships/review', {id: record.message_id, action: 'link',
+                            opportunity: select.value}, 'review change');
+                    });
+                    controls.appendChild(select);
+                    controls.appendChild(link);
+                }
+                const dismiss = node('button', 'fellowship-choice', 'Dismiss');
+                dismiss.type = 'button';
+                dismiss.addEventListener('click', () => write('/api/fellowships/review',
+                    {id: record.message_id, action: 'dismiss'}, 'review change'));
+                controls.appendChild(dismiss);
+                row.appendChild(controls);
+                list.appendChild(row);
+            });
         }
 
         function statusControls(item) {
@@ -188,20 +256,16 @@ if (typeof document !== 'undefined') {
                 button.type = 'button';
                 button.dataset.status = choice.value;
                 if (choice.value === view.status) button.setAttribute('aria-pressed', 'true');
-                button.addEventListener('click', () => mark(item, choice.value));
+                button.addEventListener('click', () => write('/api/fellowships/status',
+                    {id: item.id, status: choice.value}, 'status change'));
                 choices.appendChild(button);
             });
             group.appendChild(choices);
             group.appendChild(node('p', 'fellowship-provenance', provenanceText(view)));
             if (view.receiptUrl) {
-                const matched = node('a', 'fellowship-receipt',
-                    view.receiptDate
-                        ? 'Open the matched email (received ' + view.receiptDate + ')'
-                        : 'Open the matched email');
-                matched.href = view.receiptUrl;
-                matched.setAttribute('target', '_blank');
-                matched.setAttribute('rel', 'noopener noreferrer');
-                group.appendChild(matched);
+                group.appendChild(messageLink(view.receiptUrl, view.receiptDate
+                    ? 'Open the matched email (received ' + view.receiptDate + ')'
+                    : 'Open the matched email'));
             }
             return group;
         }
@@ -246,12 +310,13 @@ if (typeof document !== 'undefined') {
             const summary = document.getElementById('fellowships-summary');
             listOpen.replaceChildren();
             listLater.replaceChildren();
+            renderReview([...view.open, ...view.later]);
             const setAlert = (message, level) => {
                 globalThis.window?.DashboardAlerts?.set?.('fellowships', 'source', message, level);
             };
             if (view.status !== 'ok' && view.status !== 'empty') {
                 if (status) {
-                    status.textContent = view.message;
+                    status.textContent = writeError || view.message;
                     status.dataset.level = 'error';
                 }
                 if (summary) summary.textContent = '';
@@ -294,7 +359,10 @@ if (typeof document !== 'undefined') {
                 })
                 .then(() => {
                     fetching = false;
-                    render();
+                    if (reload) {
+                        reload = false;
+                        load();
+                    } else render();
                 });
         }
 

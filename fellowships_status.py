@@ -21,6 +21,7 @@ HEARD_BACK = "heard_back"
 STATUSES = (NOT_APPLIED, APPLIED, HEARD_BACK)
 REPLY_OUTCOMES = ("interview", "action_needed", "offer", "rejection")
 MANUAL = "manual"
+EMAIL = "email"
 UNRECORDED = {"status": NOT_APPLIED, "source": None, "updated_at": None}
 
 _lock = threading.Lock()

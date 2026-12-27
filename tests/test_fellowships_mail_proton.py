@@ -13,12 +13,14 @@ import shutil
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
-from io import StringIO
+from io import BytesIO, StringIO
+from unittest.mock import patch
 
 import fellowships
 import fellowships_api
 import fellowships_mail
 import fellowships_mail_proton
+import fellowships_review
 import fellowships_status
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "fellowships")
@@ -399,6 +401,35 @@ class CommandTest(ProtonTestCase):
         code, out, _err = self.run_cli(client)
         self.assertEqual(code, 0)
         self.assertEqual([row["message_id"] for row in json.loads(out)["results"]], ["m-1"])
+
+    def test_mistral_fallback_is_opt_in_and_sends_only_redacted_text(self):
+        self.run_cli(FakeProton([]))
+        bodies = {name: Body(text=("Dear Priya,\nThe panel has an update. "
+                                  "Contact priya@private.example or visit https://private.example/123456.\n"
+                                  "Best regards,\nPriya Raman\n\nOn Tuesday, someone wrote:\n> Quoted private text."))
+                  for name in ("unclear-local", "unclear-opt-in")}
+        local = Summary("unclear-local", LATER, subject="Your application")
+        remote = Summary("unclear-opt-in", LATER + timedelta(seconds=1), subject="Your application")
+        response = {"choices": [{"message": {"content": '{"outcome":"interview"}'}}]}
+        with patch.dict(os.environ, {"MISTRAL_API_KEY": "fake-mistral-token"}), \
+                patch("urllib.request.urlopen", return_value=BytesIO(json.dumps(response).encode())) as provider:
+            self.assertEqual(self.run_cli(FakeProton([local], bodies))[0], 0)
+            provider.assert_not_called()
+            code, _, err = self.run_cli(FakeProton([local, remote], bodies), ["--mistral-fallback"])
+        self.assertEqual((code, err), (0, ""))
+        provider.assert_called_once()
+        request = provider.call_args.args[0]
+        self.assertEqual(request.full_url, "https://api.mistral.ai/v1/chat/completions")
+        self.assertEqual(request.get_header("Authorization"), "Bearer fake-mistral-token")
+        payload = request.data.decode()
+        self.assertIn("The panel has an update", payload)
+        for private in ("Priya", "private.example", "123456", "unclear-opt-in", "thread-1",
+                        "Quoted private text", "research.example.org", MARKED):
+            self.assertNotIn(private, payload)
+        reviews = {row["message_id"]: row for row in fellowships_review.pending(self.dir)}
+        self.assertNotIn("suggestion", reviews["unclear-local"])
+        self.assertEqual(reviews["unclear-opt-in"]["suggestion"], "interview")
+        self.assertEqual(self.entry()["application"]["status"], "not_applied")
 
     def test_the_global_backfill_option_is_gone(self):
         client = FakeProton([Summary("m-1", ARRIVED)])

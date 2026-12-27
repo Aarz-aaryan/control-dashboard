@@ -289,15 +289,15 @@ refuses to run, so recorded history is never replaced by guesswork.
 injects. The intake asks only for messages, so a poll cannot send, move, label or
 delete mail. The `run_intake(adapter, now=...)` call returns one result per new
 message with the outcome `applied`, `preserved`, `ambiguous`, `unmatched`,
-`ignored` or `skipped`, so an operator can see why a status did not change.
+`ignored`, `replied` or `skipped`, so an operator can see what changed.
 
 Four rules decide a status change:
 
 1. Read only messages that arrive after the last check. The checkpoint `mail.json`
    holds the last arrival time and the ids already handled, so a repeat poll, a
    restart or a redelivered message changes nothing twice.
-2. Change a status only for an explicit receipt statement, such as "we have
-   received your application". A message that also names a decision is ignored.
+2. Mark an explicit receipt Applied. Mark a substantive reply Heard back.
+   Show a supported outcome only when local processing identifies one.
 3. Require the sender domain to name one visible opportunity. An exact host match
    wins; a shared parent domain that covers several intakes stays `ambiguous` for
    review and writes nothing.
@@ -307,6 +307,16 @@ Four rules decide a status change:
 A matched receipt shows its link on the card. Only an `https` link is offered, and
 the anchor opens with `rel="noopener noreferrer"`. A broken `mail.json` raises and
 is left untouched, like a broken `status.json`.
+
+### Needs review
+
+The Fellowships tab holds relevant emails with uncertain matches or unclear
+application content. The review list keeps candidate intakes and message links,
+not email text. Select an intake and link the email, or dismiss the item.
+Linking changes status only for a locally identified receipt or substantive reply.
+Dismissal never changes status. The tab uses the token-protected
+`POST /api/fellowships/review` with `{ "id": "<message id>", "action": "dismiss" }`
+or `{ "id": "<message id>", "action": "link", "opportunity": "<intake id>" }`.
 
 The link is built from the Proton conversation id alone, under
 `https://mail.proton.me/u/0/all-mail/`. The local Career Ops tooling holds no Proton
@@ -350,6 +360,14 @@ session file; the default is ProtonLite's own. `FELLOWSHIPS_PROTON_SESSION` and
 `FELLOWSHIPS_PROTON_LABEL` set the same values from the environment. Credentials
 stay inside ProtonLite; nothing here reads or stores them.
 
+Classification runs locally by default. To opt in to Mistral, set
+`MISTRAL_API_KEY` in the poll process environment and add `--mistral-fallback`.
+Only relevant unclear messages reach Mistral. The request sends the redacted
+subject and body, not sender metadata, message links, or candidate intakes.
+Pattern-based redaction is not anonymization. Leave the option off if the
+mail must stay local. A suggestion cannot set an intake or status. If the
+provider fails, the message stays in Needs review.
+
 **Scheduling is not enabled.** This repository holds no timer and no cron entry.
 An operator adds one line on the host that owns the session, for a check every
 hour:
@@ -365,7 +383,7 @@ read the same message before either writes the checkpoint.
 Before you schedule it, run one check against the real session and read the JSON.
 The tests prove the adapter with a fake mailbox only.
 
-Tests: `python3 -m unittest tests.test_fellowships tests.test_fellowships_status tests.test_fellowships_mail tests.test_fellowships_mail_proton -v`
+Tests: `python3 -m unittest tests.test_fellowships tests.test_fellowships_status tests.test_fellowships_mail tests.test_fellowships_mail_proton tests.test_fellowships_review tests.test_fellowships_classify -v`
 and `node tests/test_fellowships.js`.
 
 Ticket #7 delivers this one source end to end. The weekly discovery pass, further

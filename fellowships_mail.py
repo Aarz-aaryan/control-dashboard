@@ -21,10 +21,12 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 import fellowships
+import fellowships_classify
+import fellowships_review
 import fellowships_status
 
 CHECKPOINT_FILE = "mail.json"
-EMAIL_SOURCE = "email"
+EMAIL_SOURCE = fellowships_status.EMAIL
 
 RECEIPT_PHRASES = (
     "application received",
@@ -88,6 +90,14 @@ _CONDITIONAL = re.compile(
     r"(?:candidates|applicants|students)\b"
 )
 
+# General calls for applications are not updates about an existing application.
+_APPLICATION = (
+    r"\b(?:your|my)\s+(?:(?:fellowship|studentship|internship|research)\s+)?application\b",
+    r"\bapplication\s+(?:status|update|decision|reference|id|number)\b",
+)
+_APPLICATION_INVITE = re.compile(
+    r"\b(?:start|submit|send|prepare|begin)\s+(?:your|an?)\s+application\b")
+
 _DOMAIN = re.compile(r"[a-z0-9.-]+$")
 
 _lock = threading.Lock()
@@ -133,12 +143,14 @@ def seed_checkpoint(cursor, message_id=None, data_dir=None):
         return seeded
 
 
-def run_intake(adapter, data_dir=None, now=None):
+def run_intake(adapter, data_dir=None, now=None, classifier=None):
     """Read new messages once and apply the explicit receipts among them.
 
     Returns a report of what happened to each message, so an operator can see
     why a status did not change. A malformed checkpoint raises instead of being
-    overwritten.
+    overwritten. An unclear message is held for review instead of changing a
+    status. The injected classifier suggests a label only when application mail
+    has no clear local outcome. It receives only the redacted subject and body.
     """
     moment = now or datetime.now(timezone.utc)
     with _lock:
@@ -153,7 +165,7 @@ def run_intake(adapter, data_dir=None, now=None):
             cursor = received_at if cursor is None else max(cursor, received_at)
             if identifier in checkpoint["messages"]:
                 continue
-            result = _handle(message, items, moment, data_dir)
+            result = _handle(message, items, moment, data_dir, classifier)
             results.append(result)
             checkpoint["messages"][identifier] = {
                 "received_at": received_at,
@@ -165,15 +177,29 @@ def run_intake(adapter, data_dir=None, now=None):
         return {"checked_at": moment.isoformat(), "results": results}
 
 
-def _handle(message, items, moment, data_dir):
+def _handle(message, items, moment, data_dir, classifier=None):
     identifier = message["id"]
-    reply = _is_reply(message)
-    if not reply and not _is_receipt(message):
+    statements = _statements(message)
+    relevant = _stated(_APPLICATION, [_APPLICATION_INVITE.sub("", text) for text in statements])
+    named = [label for label in _named(statements) if label != "action_needed" or relevant]
+    outcome = named[0] if len(named) == 1 else None
+    reply = bool(named) or _stated(DECISION_PATTERNS, statements)
+    receipt = _is_receipt(message)
+    if not (reply or receipt or relevant):
         return {"message_id": identifier, "outcome": "ignored", "opportunities": []}
     candidates = _candidates(items, _sender_domain(message.get("sender")))
     if not candidates:
         return {"message_id": identifier, "outcome": "unmatched", "opportunities": []}
-    if len(candidates) > 1:
+    kind = fellowships_review.UNCLEAR
+    if reply:
+        kind = fellowships_review.REPLY
+    elif receipt:
+        kind = fellowships_review.RECEIPT
+    if len(candidates) > 1 or kind == fellowships_review.UNCLEAR:
+        suggestion = fellowships_classify.suggest(
+            message, unclear=kind == fellowships_review.UNCLEAR, local=outcome,
+            classifier=classifier)
+        fellowships_review.hold(message, candidates, kind, suggestion=suggestion, data_dir=data_dir)
         return {"message_id": identifier, "outcome": "ambiguous", "opportunities": candidates}
     opportunity = candidates[0]
     recorded = next((item["application"] for item in items if item["id"] == opportunity), None)
@@ -182,7 +208,7 @@ def _handle(message, items, moment, data_dir):
     if reply:
         fellowships_status.set_status(
             opportunity, fellowships_status.HEARD_BACK, data_dir=data_dir, now=moment,
-            source=EMAIL_SOURCE, receipt=_receipt(message), outcome=_reply_outcome(message))
+            source=EMAIL_SOURCE, receipt=_receipt(message), outcome=outcome)
         return {"message_id": identifier, "outcome": "replied", "opportunities": candidates}
     if recorded and recorded.get("status") == fellowships_status.HEARD_BACK:
         return {"message_id": identifier, "outcome": "preserved", "opportunities": candidates}
@@ -274,25 +300,7 @@ def _named(statements):
             if _stated(patterns, statements)]
 
 
-def _is_reply(message):
-    """Return True when the message states a decision rather than only a receipt."""
-    statements = _statements(message)
-    return bool(_named(statements)) or _stated(DECISION_PATTERNS, statements)
-
-
-def _reply_outcome(message):
-    """Return the one supported outcome the message names, or None.
-
-    A message that names two outcomes says both, so it names neither: the tab
-    shows heard back alone instead of guessing which decision it is.
-    """
-    named = _named(_statements(message))
-    return named[0] if len(named) == 1 else None
-
-
 def _is_receipt(message):
-    if _is_reply(message):
-        return False
     text = _text(message)
     return any(phrase in text for phrase in RECEIPT_PHRASES)
 
