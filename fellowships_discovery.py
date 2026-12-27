@@ -18,6 +18,10 @@ from xml.etree import ElementTree
 import fellowships
 
 DISCOVERY_FILE = "discovery.json"
+APPROVALS = "verification-approvals.json"
+OPENLAB_URL = ('https://jobs.smartrecruiters.com/CERN/'
+               '744000159596524-cern-openlab-summer-student-programme-2027')
+OPENLAB_TITLE = 'CERN OPENLAB Summer Student Programme 2027'
 TIMEOUT = 20
 MAX_BYTES = 2_000_000
 MAX_ITEMS = 100
@@ -218,7 +222,20 @@ def _combine(entry, other):
         entry["conflicts"] = ["listing deadlines disagree"]
 
 
-def discover(fetch=None, previous=None, now=None):
+def _approved_openlab(data_dir):
+    try:
+        approvals = json.loads((_data_dir(data_dir) / APPROVALS).read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return None
+    if isinstance(approvals, dict) and approvals.get(fellowships.OPENLAB_ID) == {'official': OPENLAB_URL}:
+        # This is a pointer to the approved source, not an assertion about its current contents.
+        return dict(_lead('cern_openlab', OPENLAB_TITLE, OPENLAB_URL, organisation='CERN'),
+                    id=fellowships.OPENLAB_ID, program_key='cern-openlab',
+                    intake={'season': 'summer', 'year': 2027}, intake_key='summer-2027')
+    return None
+
+
+def discover(fetch=None, previous=None, now=None, *, official_lead=None):
     """Return one discovery document without changing private files."""
     now = now or datetime.now(timezone.utc)
     today = now.date()
@@ -251,6 +268,9 @@ def discover(fetch=None, previous=None, now=None):
                     _combine(merged[entry["id"]], entry)
                 else:
                     merged[entry["id"]] = entry
+
+    if official_lead is not None:
+        merged[official_lead['id']] = official_lead
 
     for old in previous.get("leads", []):
         current = merged.get(old["id"])
@@ -361,7 +381,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         document = discover(fetch=replay_fetch(args.replay) if args.replay else None,
-                            previous=load_discovery(args.data_dir))
+                            previous=load_discovery(args.data_dir),
+                            official_lead=_approved_openlab(args.data_dir))
         if not args.dry_run:
             save_discovery(document, args.data_dir)
     except (OSError, ValueError) as error:

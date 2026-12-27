@@ -17,10 +17,11 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 from fellowships import GENERATED_FILE, OPENLAB_ID, SEASON_MONTH, intake_label
-from fellowships_discovery import _data_dir, load_discovery, write_private_json
+from fellowships_discovery import (
+    APPROVALS, OPENLAB_TITLE, OPENLAB_URL, _data_dir, load_discovery, write_private_json,
+)
 from fellowships_research import NoRedirect, SEARXNG_URL_ENV, TOPICS, search_public
 
-APPROVALS = 'verification-approvals.json'
 EXTRACTOR_ENV = 'FELLOWSHIPS_EXTRACTOR_ARGV'
 PAGE_LIMIT = 8192
 HTML_LIMIT = 512_000
@@ -164,9 +165,6 @@ class PageBlocks(HTMLParser):
             self.parts.append(data)
 
 
-OPENLAB_URL = ('https://jobs.smartrecruiters.com/CERN/'
-               '744000159596524-cern-openlab-summer-student-programme-2027')
-OPENLAB_TITLE = 'CERN OPENLAB Summer Student Programme 2027'
 OPENLAB_INTAKE = {'season': 'summer', 'year': 2027}
 OPENLAB_DEGREE = ('You are a Bachelor’s or Master’s student (not a PhD candidate) with a strong computing '
                   'profile and you have completed at least 6 semesters (3 academic years) of full-time '
@@ -520,7 +518,7 @@ def read_json(path):
     return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_keys)
 
 
-def run(directory, fetch, search, clock):
+def run(directory, fetch, search, clock, *, generic_drafts_only=False):
     approvals = read_json(directory / APPROVALS)
     if not isinstance(approvals, dict) or len(approvals) > LEAD_LIMIT:
         raise ValueError('expected at most eight lead approvals')
@@ -581,6 +579,9 @@ def run(directory, fetch, search, clock):
                 drafts.append(draft)
                 outcomes[lead_id] = ('draft', 'HTML draft only; review the official evidence before promotion.')
             continue
+        if generic_drafts_only:
+            outcomes[lead_id] = ('held', 'Weekly verification requires a reviewed adapter for promotion.')
+            continue
         checked = candidate(leads[lead_id], approval, page_lines(text), stamp, fetch, search, clock)
         if checked is not None:
             record, fallback_text = checked
@@ -604,6 +605,8 @@ def main(argv=None):
     parser.add_argument('--data-dir')
     parser.add_argument('--replay', type=Path, help='Use only synthetic local page captures')
     parser.add_argument('--now', help='Fixed UTC timestamp (replay only)')
+    parser.add_argument('--generic-drafts-only', action='store_true',
+                        help='Do not promote leads without a reviewed program adapter')
     args = parser.parse_args(argv)
     try:
         fetch, clock = fetch_page, lambda: datetime.now(timezone.utc)
@@ -626,7 +629,8 @@ def main(argv=None):
             if stamp.utcoffset() != timezone.utc.utcoffset(None):
                 raise ValueError('--now must be UTC')
             clock = lambda: stamp
-        summary = run(_data_dir(args.data_dir), fetch, search, clock)
+        summary = run(_data_dir(args.data_dir), fetch, search, clock,
+                      generic_drafts_only=args.generic_drafts_only)
     except (OSError, ValueError, HTTPException, subprocess.SubprocessError, KeyError, TypeError, RecursionError):
         print('verification failed; generated evidence unchanged. Check approvals, saved leads, pages, and extractor.',
               file=sys.stderr)

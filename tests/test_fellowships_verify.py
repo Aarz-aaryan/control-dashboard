@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from fellowships import load_shortlist
+from fellowships_status import attach_status, set_status
 from fellowships_verify import fetch_page
 
 
@@ -106,15 +107,16 @@ class WeeklyVerification(unittest.TestCase):
         self.put('profile.json', {'citizenship': 'FR'})
         self.assertEqual(self.shortlist()['counts']['ineligible'], 1)
 
-    def setup_openlab(self):
+    def setup_openlab(self, *, seed=True):
         self.url = ('https://jobs.smartrecruiters.com/CERN/'
                     '744000159596524-cern-openlab-summer-student-programme-2027')
         self.openlab_id = 'cern-openlab--summer-2027'
         self.put('verification-approvals.json', {self.openlab_id: {'official': self.url}})
-        self.put('discovery.json', {'leads': [{
-            'id': self.openlab_id, 'program': 'CERN OPENLAB Summer Student Programme 2027',
-            'source_urls': [self.url], 'intake': {'season': 'summer', 'year': 2027},
-        }]})
+        if seed:
+            self.put('discovery.json', {'leads': [{
+                'id': self.openlab_id, 'program': 'CERN OPENLAB Summer Student Programme 2027',
+                'source_urls': [self.url], 'intake': {'season': 'summer', 'year': 2027},
+            }]})
         self.page = (self.stub.parent / 'cern-openlab-2027.html').read_text(encoding='utf-8')
         self.profile = {
             'degree_level': 'bachelor', 'phd_candidate': False, 'cern_openlab_2027_related_degree': True,
@@ -123,6 +125,61 @@ class WeeklyVerification(unittest.TestCase):
             'cern_worked_over_three_months': False, 'cern_previous_summer_student': False,
         }
         self.put('profile.json', self.profile)
+
+    def run_composed_weekly(self, listings, now='2027-01-01'):
+        return subprocess.run([
+            sys.executable, 'fellowships_weekly.py', '--data-dir', str(self.directory),
+            '--discovery-replay', str(listings), '--verification-replay', str(self.directory / 'replay.json'),
+            '--now', now + 'T00:00:00Z',
+        ], text=True, capture_output=True, timeout=10)
+
+    def test_weekly_seeds_approved_openlab_then_reverifies_during_aggregator_outage(self):
+        self.directory = self.directory / 'fresh'
+        self.directory.mkdir()
+        self.setup_openlab(seed=False)
+        self.put('profile.json', {**self.profile, 'experience': ['computing projects']})
+        self.put('replay.json', {'pages': {self.url: self.page}})
+        outage = self.directory / 'no-aggregators'
+        outage.mkdir()
+        self.assertFalse((self.directory / 'discovery.json').exists())
+        self.assertEqual(self.shortlist()['open'], [])
+
+        for listings, code, now in ((self.stub.parent / 'discovery', 0, '2026-12-30'),
+                                     (outage, 1, '2027-01-01')):
+            result = self.run_composed_weekly(listings, now)
+            self.assertEqual(result.returncode, code, result.stderr)
+            self.assertEqual(json.loads(result.stdout)['verified'], 1)
+            discovery = json.loads((self.directory / 'discovery.json').read_bytes())
+            lead, = [item for item in discovery['leads'] if item['id'] == self.openlab_id]
+            self.assertEqual(lead['source_urls'], [self.url])
+            self.assertEqual(discovery['status'] == 'failed', bool(code))
+            entry, = attach_status(self.shortlist(), self.directory)['open']
+            self.assertEqual(entry['id'], self.openlab_id)
+            self.assertTrue(entry['ready_to_apply'])
+            self.assertEqual(entry['application_url'], self.url)
+            self.assertEqual(entry['eligibility'][0]['evidence']['source_url'], self.url)
+            self.assertEqual(entry['paid_evidence']['retrieved_at'], now + 'T00:00:00+00:00')
+            self.assertIn('Matched 1 of 2', entry['score_explanation'])
+            if not code:
+                tracked = set_status(self.openlab_id, 'applied', self.directory)
+            else:
+                self.assertEqual(entry['application'], tracked)
+                self.put('profile.json', {**self.profile, 'phd_candidate': True})
+                self.assertEqual(self.shortlist()['counts']['ineligible'], 1)
+
+    def test_weekly_does_not_seed_openlab_from_any_other_url(self):
+        self.directory = self.directory / 'fresh'
+        self.directory.mkdir()
+        self.put('verification-approvals.json', {
+            'cern-openlab--summer-2027': {'official': 'https://jobs.smartrecruiters.com/CERN/other'},
+        })
+        self.put('replay.json', {'pages': {}})
+        result = self.run_composed_weekly(self.stub.parent / 'discovery')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['verified'], 0)
+        discovery = json.loads((self.directory / 'discovery.json').read_bytes())
+        self.assertNotIn('cern-openlab--summer-2027', {lead['id'] for lead in discovery['leads']})
+        self.assertEqual(self.shortlist()['open'], [])
 
     def test_exact_openlab_html_promotes_with_local_facts_and_no_extractor(self):
         self.setup_openlab()

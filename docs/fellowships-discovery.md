@@ -8,24 +8,34 @@ Run this command from the dashboard checkout to test all three sources without w
 timeout 90s python3 fellowships_discovery.py --data-dir "$HOME/fellowships" --dry-run
 ```
 
-For an authorized future scheduler setup, use the dashboard owner's account and the same private directory as the dashboard. For example, this crontab entry would run the pass each Monday at 09:00 in the scheduler's local timezone. Replace both example paths. Do not install the entry as part of ticket #8.
-
-```cron
-0 9 * * 1 /usr/bin/timeout 90s /usr/bin/python3 /absolute/dashboard/fellowships_discovery.py --data-dir /absolute/private/fellowships >/dev/null
-```
-
-The command prints source results to stderr and one JSON document to stdout. Exit `0` means at least one source returned usable items. Check `partial` and the per-source results for gaps. Exit `1` means no source returned usable items. The new document still retains past leads. Exit `2` means a local read or write error. A corrupt previous document stops the run rather than discarding history. The outer `timeout` limits an unattended run; exit `124` means the time limit expired.
+The discovery command prints source results to stderr and one JSON document to stdout. Exit `0` means at least one source returned usable items. Check `partial` and the per-source results for gaps. Exit `1` means no source returned usable items. The new document still retains past leads. Exit `2` means a local read or write error. A corrupt previous document stops the run rather than discarding history. The outer `timeout` limits an unattended run; exit `124` means the time limit expired.
 
 The pass fetches at most one configured feed or results page per source, apart from redirects within that source. It does not crawl linked pages. Opportunity Desk yields individual leads. PathwaysToScience yields entries from its General Programs search. ProFellow yields editorial roundups, not individual intakes. Results can include unrelated or unpaid leads. This is not an exhaustive worldwide search. The script merges matching normalized program titles and intake labels. Review aliases, unknown intakes, and different programs with the same title by hand.
 
-## Optional weekly verification (#8)
+## Opt-in weekly discovery and verification
 
-Discovery alone does not verify an intake. To opt in, run verification after discovery saves the leads. Use the same private directory for both commands. The example does not install or change a schedule.
+After you save approvals, run both steps in one command. Discovery saves leads, then the verifier checks approved leads once, even if all aggregators fail. The command prints discovery diagnostics to stderr and the verification summary to stdout.
 
 ```sh
-timeout 90s python3 fellowships_discovery.py --data-dir "$HOME/fellowships" >/dev/null &&
-  timeout 180s python3 fellowships_verify.py --data-dir "$HOME/fellowships"
+timeout 270s python3 fellowships_weekly.py --data-dir "$HOME/fellowships"
 ```
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | The verifier saved a result and at least one aggregator returned usable items. Check per-source diagnostics for partial outages. |
+| `1` | The verifier saved a result, but no aggregator returned usable items. Check its summary and the saved outcomes. |
+| `2` | Discovery could not save leads, verification failed, or the command arguments were invalid. The verifier does not replace the prior evidence on error. |
+| `124` | The outer `timeout` expired. Discovery and verification save their files separately. |
+
+A saved result can hold every lead. The weekly command can draft generic HTML evidence, but only the exact CERN adapter can confirm a program. It does not promote generic plain-text leads. Neither step writes application status.
+
+For an authorized future schedule, use the dashboard owner's account and the same private directory as the dashboard. This example runs each Monday at 09:00 in the scheduler's local timezone. Replace both example paths. Do not install the entry as part of this change.
+
+```cron
+0 9 * * 1 /usr/bin/timeout 270s /usr/bin/python3 /absolute/dashboard/fellowships_weekly.py --data-dir /absolute/private/fellowships >/dev/null
+```
+
+### Approve a discovered lead
 
 1. Copy the exact lead ID from `discovery.json`.
 2. Confirm that the official URL belongs to the organizer and covers that exact program and intake.
@@ -50,18 +60,7 @@ An approval covers only the listed URLs, not their hosts or other paths. There i
 This adapter covers only CERN's Openlab Summer Student Programme 2027 employer posting on SmartRecruiters. It does not cover other CERN programmes or years.
 
 1. Keep the data directory private (mode `0700`). Keep its JSON files private (mode `0600`).
-2. Add this entry to the `leads` array in `discovery.json`. Keep the other entries.
-
-```json
-{
-  "id": "cern-openlab--summer-2027",
-  "program": "CERN OPENLAB Summer Student Programme 2027",
-  "intake": {"season": "summer", "year": 2027},
-  "source_urls": ["https://jobs.smartrecruiters.com/CERN/744000159596524-cern-openlab-summer-student-programme-2027"]
-}
-```
-
-3. Add this exact entry to `verification-approvals.json`. Do not add a fallback to this entry.
+2. Add this exact entry to `verification-approvals.json`. Do not add a fallback to this entry.
 
 ```json
 {
@@ -71,7 +70,9 @@ This adapter covers only CERN's Openlab Summer Student Programme 2027 employer p
 }
 ```
 
-4. Set only known facts in `profile.json`. Omit unknown facts or set them to `null`.
+The discovery command seeds the canonical lead from this exact approved posting, even without `discovery.json`. Do not write a discovery record by hand. The seed does not assert eligibility, a deadline, or an open intake. The verifier fetches the posting once; the approval alone does not put CERN on the shortlist.
+
+3. Set only known facts in `profile.json`. Omit unknown facts or set them to `null`.
 
 | Key | Local fact |
 | --- | --- |
@@ -85,7 +86,7 @@ This adapter covers only CERN's Openlab Summer Student Programme 2027 employer p
 | `cern_worked_over_three_months` | Boolean: the applicant worked at CERN for more than three months under another status. Exactly three months does not exceed the limit. |
 | `cern_previous_summer_student` | Boolean: the applicant previously participated in the CERN Summer Student Programme. |
 
-5. Run `timeout 180s python3 fellowships_verify.py --data-dir "$HOME/fellowships"`.
+4. Run `timeout 270s python3 fellowships_weekly.py --data-dir "$HOME/fellowships"`.
 
 This path does not use an extractor, search, browser, or remote applicant data. A verified count measures source evidence, not applicant eligibility. The shortlist checks the local facts separately. All nationalities qualify without a citizenship fact. The application link opens the official posting, which contains the application button.
 
@@ -139,13 +140,13 @@ Exit `0` reports verified and held counts and replaces only `generated-evidence.
 
 ### Offline weekly replay
 
-Run this synthetic scenario from the checkout. It executes `fellowships_verify.py --replay` in a temporary private directory with a local extractor. Legacy replay promotes one synthetic intake and rejects unsupported text. A generic CERN-style replay produces only a draft. A separate minimal fixture from the public Openlab posting tests exact approval, promotion, missing and changed rules, and local eligibility checks.
+Run these offline tests from the checkout. The weekly replay starts without `discovery.json` and uses a capture of the official CERN posting with a synthetic local profile. It checks evidence links, eligibility, and fit. It repeats the run with all aggregators unavailable and checks that tracking stays intact. Separate verifier tests cover changed official text, generic drafts, and the standalone legacy text mode.
 
 ```sh
 python3 -m unittest tests.test_fellowships_verify -v
 ```
 
-For a custom offline replay, use `--replay PATH --now 2027-01-01T00:00:00Z` with a disposable `--data-dir`. The replay JSON maps URLs to bodies under `pages`, and fixed search terms to result URLs under `search`. Use the local `tests/fixtures/fellowships/extract_quotes.py all` extractor. Replay bypasses network fetch and search but uses the real CLI, rule checks, storage, and shortlist loader. Never point replay at your real data directory.
+For a custom weekly replay, pass both `--discovery-replay DIRECTORY` and `--verification-replay PATH` with a disposable `--data-dir`. To fix the verification time, add `--now 2027-01-01T00:00:00Z`. The standalone verifier uses `--replay PATH` instead. The replay JSON maps URLs to bodies under `pages`, and fixed search terms to result URLs under `search`. Use the local `tests/fixtures/fellowships/extract_quotes.py all` extractor. Replay bypasses network fetch and search but uses the real CLI, rule checks, storage, and shortlist loader. Never point replay at your real data directory.
 
 ## Search and review an intake manually
 
