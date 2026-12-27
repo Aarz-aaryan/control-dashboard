@@ -3,6 +3,11 @@ import json
 import sys
 
 request = json.load(sys.stdin)
+if sys.argv[1] == 'overflow':
+    import time
+    sys.stdout.write('x' * 260_000)
+    sys.stdout.flush()
+    time.sleep(15)
 if request['version'] == 2:
     assert set(request) == {'version', 'blocks'}
     quotes = [block['quote'] for block in request['blocks']]

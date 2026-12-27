@@ -78,7 +78,7 @@ class WeeklyVerification(unittest.TestCase):
     def put(self, name, document):
         (self.directory / name).write_text(json.dumps(document), encoding='utf-8')
 
-    def run_weekly(self, *, mode='all', pages=None, search=None, now='2027-01-01T00:00:00Z'):
+    def run_weekly(self, *, mode='all', pages=None, search=None, now='2027-01-01T00:00:00Z', timeout=10):
         self.put('replay.json', {'pages': {self.url: self.page} if pages is None else pages,
                                  'search': search or {}})
         env = os.environ.copy()
@@ -88,7 +88,7 @@ class WeeklyVerification(unittest.TestCase):
         return subprocess.run([sys.executable, 'fellowships_verify.py', '--data-dir', str(self.directory),
                                '--replay', str(self.directory / 'replay.json'), '--now', now],
                               env=env,
-                              text=True, capture_output=True, timeout=10)
+                              text=True, capture_output=True, timeout=timeout)
 
     def shortlist(self):
         from datetime import datetime
@@ -424,6 +424,15 @@ class WeeklyVerification(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads((self.directory / 'generated-evidence.json').read_bytes())['drafts'], [])
                 self.assertEqual(self.shortlist()['open'], [])
+
+    def test_verifier_stops_oversized_extractor_output_before_the_extractor_exits(self):
+        self.setup_organizer_html()
+        self.assertEqual(self.run_weekly(mode='html-proposal').returncode, 0)
+        path = self.directory / 'generated-evidence.json'
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        result = self.run_weekly(mode='overflow', timeout=3)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
 
     def test_omitted_quote_does_not_promote_or_refresh_previous_evidence(self):
         path = self.directory / 'generated-evidence.json'

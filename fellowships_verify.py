@@ -10,9 +10,12 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
+import signal
 import socket
 import subprocess
 import sys
+import time
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
@@ -27,7 +30,9 @@ PAGE_LIMIT = 8192
 HTML_LIMIT = 512_000
 BLOCK_LIMIT = 160
 LEAD_LIMIT = 8
+REQUEST_LIMIT = 1_000_000
 RESPONSE_LIMIT = 256_000
+EXTRACTOR_TIMEOUT = 45
 REFERRALS = {
     'Citizenship: see authoritative guidance': ('citizenship', 'citizenship'),
     'Graduation year: see authoritative guidance': ('graduation-year', 'graduation_year'),
@@ -668,11 +673,47 @@ def evidence(url, quote, stamp):
 
 
 def extractor_reply(request, argv):
-    reply = subprocess.run(argv, input=json.dumps(request).encode(),
-                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45, check=True)
-    if len(reply.stdout) > RESPONSE_LIMIT:
-        raise ValueError('extractor response exceeds limit')
-    return json.loads(reply.stdout, object_pairs_hook=unique_keys)
+    payload = memoryview(json.dumps(request, ensure_ascii=False).encode('utf-8'))
+    if len(payload) > REQUEST_LIMIT:
+        raise ValueError('extractor request exceeds limit')
+    deadline = time.monotonic() + EXTRACTOR_TIMEOUT
+    output = bytearray()
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=True) as process:
+        try:
+            with selectors.DefaultSelector() as ready:
+                for pipe, event in ((process.stdin, selectors.EVENT_WRITE), (process.stdout, selectors.EVENT_READ)):
+                    os.set_blocking(pipe.fileno(), False)
+                    ready.register(pipe, event)
+                while ready.get_map():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(argv, EXTRACTOR_TIMEOUT)
+                    for key, event in ready.select(remaining):
+                        pipe = key.fileobj
+                        if event == selectors.EVENT_WRITE:
+                            payload = payload[os.write(pipe.fileno(), payload[:65536]):]
+                            if payload:
+                                continue
+                        else:
+                            chunk = os.read(pipe.fileno(), min(65536, RESPONSE_LIMIT + 1 - len(output)))
+                            if chunk:
+                                output.extend(chunk)
+                                if len(output) > RESPONSE_LIMIT:
+                                    raise ValueError('extractor response exceeds limit')
+                                continue
+                        ready.unregister(pipe)
+                        pipe.close()
+            code = process.wait(timeout=max(0, deadline - time.monotonic()))
+            if code:
+                raise subprocess.CalledProcessError(code, argv)
+        except BaseException:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise
+    return json.loads(output, object_pairs_hook=unique_keys)
 
 
 def extract(texts, argv):
