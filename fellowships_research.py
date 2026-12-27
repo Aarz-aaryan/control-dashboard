@@ -21,7 +21,7 @@ TOPICS = {
 MAX_RESULTS = 10
 
 
-class _NoRedirect(HTTPRedirectHandler):
+class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
@@ -59,6 +59,14 @@ def _search(endpoint, title, topic, http_open):
     return urls, bool(payload.get("unresponsive_engines"))
 
 
+def search_public(title, topic, *, http_open=None):
+    """Search for public terms only; return candidate URLs and degradation flag."""
+    endpoint = os.environ.get(SEARXNG_URL_ENV, "")
+    if not _http_url(endpoint) or "?" in endpoint or "#" in endpoint:
+        raise ValueError(f"set {SEARXNG_URL_ENV} to the SearXNG search endpoint")
+    return _search(endpoint, title, topic, http_open or build_opener(NoRedirect()).open)
+
+
 def main(argv=None, *, http_open=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir")
@@ -83,7 +91,7 @@ def main(argv=None, *, http_open=None):
         return 2
 
     try:
-        urls, degraded = _search(endpoint, title, args.topic, http_open or build_opener(_NoRedirect()).open)
+        urls, degraded = search_public(title, args.topic, http_open=http_open)
     except (OSError, ValueError, HTTPException, RecursionError):
         print("research: SearXNG request failed or returned invalid JSON", file=sys.stderr)
         return 1

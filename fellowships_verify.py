@@ -17,13 +17,17 @@ from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 from fellowships import GENERATED_FILE, SEASON_MONTH, intake_label
 from fellowships_discovery import _data_dir, load_discovery, write_private_json
-from fellowships_research import _NoRedirect
+from fellowships_research import NoRedirect, SEARXNG_URL_ENV, TOPICS, search_public
 
 APPROVALS = 'verification-approvals.json'
 EXTRACTOR_ENV = 'FELLOWSHIPS_EXTRACTOR_ARGV'
 PAGE_LIMIT = 8192
 LEAD_LIMIT = 8
 RESPONSE_LIMIT = 256_000
+REFERRALS = {
+    'Citizenship: see authoritative guidance': ('citizenship', 'citizenship'),
+    'Graduation year: see authoritative guidance': ('graduation-year', 'graduation_year'),
+}
 
 
 def exact_https(url):
@@ -65,7 +69,7 @@ class PublicHTTPS(HTTPSHandler):
 
 def fetch_page(url):
     exact_https(url)
-    opener = build_opener(ProxyHandler({}), _NoRedirect(), PublicHTTPS())
+    opener = build_opener(ProxyHandler({}), NoRedirect(), PublicHTTPS())
     with opener.open(Request(url, headers={'Accept': 'text/plain'}), timeout=8) as response:
         if response.status != 200:
             raise ValueError('expected HTTP 200')
@@ -98,7 +102,8 @@ def requirement(line):
     return None
 
 
-def candidate(lead, url, lines, stamp):
+def candidate(lead, approval, lines, stamp, fetch, search, clock):
+    url = approval['official']
     intake = lead.get('intake')
     if (not isinstance(intake, dict) or set(intake) != {'season', 'year'}
             or not isinstance(intake['season'], str) or intake['season'] not in SEASON_MONTH
@@ -129,18 +134,52 @@ def candidate(lead, url, lines, stamp):
             exact_https(link)
     except ValueError:
         return None
-    rules = [requirement(line) for line in lines[8:]]
-    if any(rule is None for rule in rules) or len({rule['field'] for rule in rules}) != len(rules):
-        return None
-    for rule in rules:
-        rule['evidence'] = evidence(url, rule['label'], stamp)
+    rules, gap, fields = [], None, set()
+    for line in lines[8:]:
+        rule = requirement(line)
+        if rule:
+            field = rule['field']
+            rule['evidence'] = evidence(url, line, stamp)
+            rules.append(rule)
+        elif gap is None and line in REFERRALS:
+            topic, field = REFERRALS[line]
+            gap = topic, field, line
+        else:
+            return None
+        if field in fields:
+            return None
+        fields.add(field)
+    fallback_text = None
+    if gap:
+        topic, field, referral = gap
+        approved = approval.get('fallback', [])
+        if not approved or search is None:
+            return None
+        urls, degraded = search(f'{title} {intake_label(intake)}', topic)
+        if degraded:
+            raise ValueError('targeted search reported unresponsive engines')
+        matches = set(approved).intersection(urls)
+        if len(matches) != 1:
+            return None
+        fallback_url = matches.pop()
+        fallback_text = fetch(fallback_url)
+        fallback_stamp = clock()
+        fallback_lines = page_lines(fallback_text)
+        if len(fallback_lines) != 3 or fallback_lines[:2] != [lines[0], lines[2]]:
+            return None
+        rule = requirement(fallback_lines[2])
+        if not rule or rule['field'] != field:
+            return None
+        rule['evidence'] = {**evidence(fallback_url, rule['label'], fallback_stamp), 'method': 'targeted_web'}
+        rule['referral_evidence'] = evidence(url, referral, stamp)
+        rules.append(rule)
     return {'id': lead['id'], 'title': title, 'organisation': lines[1][14:],
             'official_domain': host, 'official_url': url, 'application_url': application,
             'intake': intake, 'paid': True, 'research': True, 'application_window': 'open',
             'deadline': date_match[1], 'deadline_timezone': 'UTC', 'lead_urls': links,
             'reviewed_at': stamp.isoformat(), 'paid_evidence': evidence(url, lines[3], stamp),
             'intake_evidence': evidence(url, lines[2], stamp),
-            'window_evidence': evidence(url, lines[4], stamp), 'requirements': rules}
+            'window_evidence': evidence(url, lines[4], stamp), 'requirements': rules}, fallback_text
 
 
 def evidence(url, quote, stamp):
@@ -152,7 +191,7 @@ def extract(texts, argv):
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45, check=True)
     if len(reply.stdout) > RESPONSE_LIMIT:
         raise ValueError('extractor response exceeds limit')
-    result = json.loads(reply.stdout)
+    result = json.loads(reply.stdout, object_pairs_hook=unique_keys)
     if (not isinstance(result, dict) or set(result) != {'version', 'quotes'}
             or type(result['version']) is not int or result['version'] != 1
             or result['quotes'] != [page_lines(text) for text in texts]):
@@ -172,14 +211,21 @@ def read_json(path):
     return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_keys)
 
 
-def run(directory, fetch, clock):
+def run(directory, fetch, search, clock):
     approvals = read_json(directory / APPROVALS)
     if not isinstance(approvals, dict) or len(approvals) > LEAD_LIMIT:
         raise ValueError('expected at most eight lead approvals')
     for approval in approvals.values():
-        if not isinstance(approval, dict) or set(approval) != {'official'}:
+        if not isinstance(approval, dict) or 'official' not in approval or set(approval) - {'official', 'fallback'}:
             raise ValueError('expected one exact official URL per approved lead')
         exact_https(approval['official'])
+        fallback = approval.get('fallback', [])
+        if not isinstance(fallback, list) or len(fallback) > 3:
+            raise ValueError('expected at most three fallback URLs per approved lead')
+        for url in fallback:
+            exact_https(url)
+        if approval['official'] in fallback or len(set(fallback)) != len(fallback):
+            raise ValueError('duplicate URLs in lead approval')
     argv = json.loads(os.environ.get(EXTRACTOR_ENV, 'null'))
     if (not isinstance(argv, list) or not argv or not all(isinstance(arg, str) and arg for arg in argv)
             or not os.path.isabs(argv[0])):
@@ -198,10 +244,13 @@ def run(directory, fetch, clock):
             continue
         url = approval['official']
         text = fetch(url)
-        record = candidate(leads[lead_id], url, page_lines(text), clock())
-        if record is not None:
+        checked = candidate(leads[lead_id], approval, page_lines(text), clock(), fetch, search, clock)
+        if checked is not None:
+            record, fallback_text = checked
             records.append(record)
             texts.append(text)
+            if fallback_text is not None:
+                texts.append(fallback_text)
     if texts:
         extract(texts, argv)
     write_private_json(directory / GENERATED_FILE, {'opportunities': records})
@@ -216,9 +265,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         fetch, clock = fetch_page, lambda: datetime.now(timezone.utc)
+        search = search_public if os.environ.get(SEARXNG_URL_ENV) else None
         if args.replay:
             fixture = read_json(args.replay)
             fetch = fixture['pages'].__getitem__
+            search = lambda title, topic: (fixture.get('search', {}).get(TOPICS[topic], []), False)
         if args.now:
             if not args.replay:
                 raise ValueError('--now requires --replay')
@@ -226,7 +277,7 @@ def main(argv=None):
             if stamp.utcoffset() != timezone.utc.utcoffset(None):
                 raise ValueError('--now must be UTC')
             clock = lambda: stamp
-        summary = run(_data_dir(args.data_dir), fetch, clock)
+        summary = run(_data_dir(args.data_dir), fetch, search, clock)
     except (OSError, ValueError, HTTPException, subprocess.SubprocessError, KeyError, TypeError, RecursionError):
         print('verification failed; generated evidence unchanged. Check approvals, saved leads, pages, and extractor.',
               file=sys.stderr)

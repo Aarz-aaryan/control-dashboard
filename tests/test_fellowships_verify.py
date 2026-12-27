@@ -59,3 +59,18 @@ class WeeklyVerification(unittest.TestCase):
         self.assertEqual((self.directory / 'generated-evidence.json').stat().st_mode & 0o777, 0o600)
         self.put('profile.json', {'citizenship': 'FR'})
         self.assertEqual(self.shortlist()['counts']['ineligible'], 1)
+
+    def test_approved_search_result_resolves_only_the_named_official_gap(self):
+        fallback = 'https://agency.example/2027/lab'
+        self.approve(fallback=[fallback])
+        pages = {self.url: self.page.replace('Citizenship: UK, IE', 'Citizenship: see authoritative guidance'),
+                 fallback: 'Program: Example Lab\nIntake: Summer 2027\nCitizenship: UK\n'}
+        search = {'eligibility citizenship': ['https://unapproved.example/trap', fallback]}
+        result = self.run_weekly(pages=pages, search=search)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entry, = self.shortlist()['open']
+        self.assertEqual(entry['eligibility'][0]['evidence']['source_url'], fallback)
+        self.assertEqual(entry['eligibility'][0]['evidence']['method'], 'targeted_web')
+        result = self.run_weekly(pages=pages, search={'eligibility citizenship': ['https://agency.example/other']})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.shortlist()['open'], [])
