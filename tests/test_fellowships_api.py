@@ -79,6 +79,65 @@ class FellowshipsRouteTests(unittest.TestCase):
         self.assertEqual(payload["leads"], [])
         self.assertTrue(payload["message"])
 
+    def test_reviewed_intakes_reach_shortlist_without_replacing_operator_records(self):
+        data_dir = self.data_dir()
+        source_dir = os.path.join(HERE, "fixtures", "fellowships")
+        for name in ("source.json", "profile.json"):
+            shutil.copy(os.path.join(source_dir, name), data_dir)
+        source_path = os.path.join(data_dir, "source.json")
+        with open(source_path, encoding="utf-8") as handle:
+            operator_source = json.load(handle)
+        operator = operator_source["opportunities"][0]
+        operator["deadline"] = None
+        original = json.dumps(operator_source)
+        with open(source_path, "w", encoding="utf-8") as handle:
+            handle.write(original)
+        reviewed = dict(
+            operator, id="riverside-2027", title="Riverside Research Fellowship",
+            official_url="https://research.example.org/riverside/2027",
+            reviewed_at=datetime.now(timezone.utc).isoformat(), deadline=None,
+            application_window="open", date_conflict="Overlaps with an exam.",
+            start_date="2027-06-01", end_date="2027-08-01", experience_signals=["unmatched"],
+            lead_urls=["https://opportunitydesk.org/2026/12/25/riverside-summer-2027/"],
+        )
+        fallback = dict(operator["requirements"][0], evidence={
+            "source_url": "https://partner.example.net/riverside-faq",
+            "quote": "Applicants must be citizens of the UK or Ireland.",
+            "retrieved_at": "2026-12-26", "method": "targeted_web",
+        })
+        reviewed["requirements"] = [fallback]
+        unconfirmed = dict(reviewed, id="unconfirmed", requirements=[],
+                           official_url="https://research.example.org/unconfirmed/2027")
+        duplicate = dict(reviewed, id="alternate-id", official_url=operator["official_url"])
+        forthcoming = dict(reviewed, id="future", official_url="https://research.example.org/future/2027",
+                           application_window="forthcoming", date_conflict=None,
+                           intake={"season": "autumn", "year": 2027})
+        unmarked = dict(reviewed, id="unmarked", official_url="https://research.example.org/unmarked/2027",
+                        requirements=[dict(fallback, evidence=dict(fallback["evidence"], method="official"))])
+        with open(os.path.join(data_dir, "reviewed.json"), "w", encoding="utf-8") as handle:
+            json.dump({"opportunities": [reviewed, unconfirmed, duplicate, forthcoming, unmarked]}, handle)
+
+        handler = FakeHandler()
+        with mock.patch.dict(os.environ, {fellowships.DATA_DIR_ENV: data_dir}):
+            fellowships_api.serve(handler, fellowships_api.SHORTLIST_PATH)
+        payload = json.loads(handler.body)
+        entries = {item["id"]: item for item in payload["open"] + payload["later"]}
+        self.assertIn(operator["id"], entries)
+        self.assertNotIn("alternate-id", entries)
+        self.assertNotIn("unconfirmed", entries)
+        self.assertNotIn("unmarked", entries)
+        self.assertIn(entries["future"], payload["later"])
+        self.assertFalse(entries["future"]["ready_to_apply"])
+        card = entries["riverside-2027"]
+        self.assertEqual(card["lead_urls"], reviewed["lead_urls"])
+        self.assertEqual(card["eligibility"][0]["evidence"], fallback["evidence"])
+        self.assertEqual(card["score"], 1)
+        self.assertEqual(card["start_date"], "2027-06-01")
+        self.assertEqual(card["date_conflict"], "Overlaps with an exam.")
+        self.assertFalse(card["ready_to_apply"])
+        with open(source_path, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), original)
+
     def test_the_shortlist_route_still_answers(self):
         data_dir = self.data_dir()
         source_dir = os.path.join(HERE, "fixtures", "fellowships")

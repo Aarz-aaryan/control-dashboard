@@ -221,7 +221,7 @@ function runPanel(fetchImpl) {
         setInterval() {},
         clearInterval() {},
         setTimeout() {},
-        Date,
+        Date: class extends Date { static now() { return NOW; } },
         Number,
         console,
         window: {DashboardAlerts: {set: (...args) => alerts.push(args)}}
@@ -253,11 +253,35 @@ function testPanelRendersConfirmedEntries() {
         assert.match(openText, /2027-01-15/);
         assert.match(textOf(elements['fellowships-later'].children[1]), /Rolling/);
         assert.match(elements['fellowships-summary'].textContent, /1 unresolved/);
-        assert.match(elements['fellowships-status'].textContent, /2 confirmed now/);
+        assert.match(elements['fellowships-status'].textContent, /2 confirmed for the priority intake/);
         assert.strictEqual(alerts.length >= 1, true);
         assert.strictEqual(alerts[0][0], 'fellowships');
         assert.strictEqual(alerts[0][2], null, 'a healthy shortlist clears the tab badge');
         console.log('ok: panel renders confirmed entries with score, evidence and intake');
+    });
+}
+
+function testFreshReviewedIntakeShowsConflictWithoutAnApplyAction() {
+    const payload = clone(okPayload);
+    const reviewDate = new Date(NOW).toISOString();
+    payload.source.reviewed_at = reviewDate;
+    payload.source.captured_at = '2025-01-01T00:00:00Z';
+    Object.assign(payload.open[0], {
+        reviewed_at: reviewDate, ready_to_apply: false, application_window: 'open',
+        date_conflict: 'Overlaps with an exam.', start_date: '2027-06-01',
+        lead_urls: ['https://example.org/lead'],
+    });
+    payload.open[0].eligibility[0].evidence.method = 'targeted_web';
+    const {elements} = runPanel(async () => ({ok: true, json: async () => payload}));
+    return settle().then(() => {
+        const list = elements['fellowships-open'];
+        assert.strictEqual(list.children.length, 1);
+        const card = textOf(list.children[0]);
+        assert.match(card, /Date conflict: Overlaps with an exam/);
+        assert.match(card, /2027-06-01/);
+        assert.match(card, /Targeted search source/);
+        assert.match(card, /Discovery lead/);
+        assert.doesNotMatch(card, /Open application/);
     });
 }
 
@@ -284,6 +308,7 @@ testEmptyPayload();
 
 Promise.resolve()
     .then(testPanelRendersConfirmedEntries)
+    .then(testFreshReviewedIntakeShowsConflictWithoutAnApplyAction)
     .then(testPanelReportsAnUnavailableSource)
     .then(() => console.log('all fellowships view tests passed'))
     .catch(error => {

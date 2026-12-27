@@ -20,18 +20,26 @@ function shortlistView(payload, now = Date.now(), fetchFailed = false) {
         return fail(payload.message || 'Fellowships source file is invalid.');
     }
     if (payload.status !== 'ok') return fail('Fellowships source returned an unexpected status.');
+    const fresh = stamp => {
+        const captured = Date.parse(stamp);
+        return Number.isFinite(captured) && now - captured <= MAX_CAPTURE_AGE_MS
+            && captured - now <= FUTURE_TOLERANCE_MS;
+    };
+    const source = payload.source || {};
+    const operatorFresh = fresh(source.captured_at);
+    if (!operatorFresh && !fresh(source.reviewed_at)) {
+        return fail(payload.review_error || 'Fellowships source capture is stale or undated. The verified shortlist is unknown.');
+    }
     const open = verifiedItems(payload.open);
     const later = verifiedItems(payload.later);
     if (!open || !later) return fail('Fellowships source is malformed. The verified shortlist is unknown.');
+    const keep = item => item.reviewed_at ? fresh(item.reviewed_at) : operatorFresh;
     const counts = payload.counts && typeof payload.counts === 'object' ? payload.counts : null;
-    const captured = Date.parse(payload.source && payload.source.captured_at);
-    if (!Number.isFinite(captured) || now - captured > MAX_CAPTURE_AGE_MS || captured - now > FUTURE_TOLERANCE_MS) {
-        return fail('Fellowships source capture is stale or undated. The verified shortlist is unknown.');
+    const available = {open: open.filter(keep), later: later.filter(keep), counts, warning: payload.review_error};
+    if (available.open.length === 0 && available.later.length === 0) {
+        return {...available, status: 'empty', message: 'No verified opportunities match the profile right now.'};
     }
-    if (open.length === 0 && later.length === 0) {
-        return {status: 'empty', open, later, counts, message: 'No verified opportunities match the profile right now.'};
-    }
-    return {status: 'ok', open, later, counts, message: null};
+    return {...available, status: 'ok', message: null};
 }
 
 // Drop any entry whose contract is broken rather than trusting it on the list.
@@ -82,9 +90,19 @@ if (typeof document !== 'undefined') {
             head.appendChild(node('h4', 'fellowship-title', item.title));
             head.appendChild(node('span', 'fellowship-score', item.score + '/10'));
             article.appendChild(head);
-            const deadline = item.deadline ? 'closes ' + item.deadline : 'no deadline';
+            const deadline = item.deadline
+                ? 'Deadline: ' + [item.deadline, item.deadline_timezone].filter(Boolean).join(' ')
+                : 'Deadline not stated';
+            const dates = [item.start_date, item.end_date].filter(Boolean);
             article.appendChild(node('p', 'fellowship-meta',
-                [item.organisation, item.intake, deadline].filter(Boolean).join(' | ')));
+                [item.organisation, item.intake, 'Paid research', deadline].filter(Boolean).join(' | ')));
+            if (dates.length) article.appendChild(node('p', 'fellowship-meta', 'Placement dates: ' + dates.join(' to ')));
+            if (item.date_conflict) {
+                article.appendChild(node('p', 'fellowship-meta', 'Date conflict: ' + item.date_conflict));
+            }
+            if (item.application_window) {
+                article.appendChild(node('p', 'fellowship-meta', 'Application window: ' + item.application_window));
+            }
             article.appendChild(node('p', 'fellowship-score-note', item.score_explanation));
             const list = node('ul', 'fellowship-eligibility');
             item.eligibility.forEach(line => {
@@ -93,7 +111,8 @@ if (typeof document !== 'undefined') {
                 const evidence = (line && line.evidence) || {};
                 if (evidence.quote) row.appendChild(node('q', 'fellowship-quote', evidence.quote));
                 if (evidence.source_url) {
-                    const source = node('a', 'fellowship-evidence', 'official source');
+                    const label = evidence.method === 'targeted_web' ? 'Targeted search source' : 'Official source';
+                    const source = node('a', 'fellowship-evidence', label);
                     source.href = evidence.source_url;
                     source.rel = 'noopener noreferrer';
                     row.appendChild(source);
@@ -101,8 +120,15 @@ if (typeof document !== 'undefined') {
                 list.appendChild(row);
             });
             article.appendChild(list);
-            const apply = node('a', 'fellowship-apply', 'Open application');
-            apply.href = item.application_url || '#';
+            for (const url of item.lead_urls || []) {
+                const source = node('a', 'fellowship-evidence', 'Discovery lead');
+                source.href = url;
+                source.rel = 'noopener noreferrer';
+                article.appendChild(source);
+            }
+            const ready = item.ready_to_apply === true && !item.date_conflict;
+            const apply = node('a', 'fellowship-apply', ready ? 'Open application' : 'View program');
+            apply.href = (ready ? item.application_url : item.official_url) || '#';
             apply.rel = 'noopener noreferrer';
             article.appendChild(apply);
             return article;
@@ -129,17 +155,18 @@ if (typeof document !== 'undefined') {
             if (status) {
                 status.textContent = view.status === 'empty'
                     ? view.message
-                    : view.open.length + ' confirmed now, ' + view.later.length + ' with a later intake.';
-                status.dataset.level = view.status === 'empty' ? 'warning' : 'healthy';
+                    : view.open.length + ' confirmed for the priority intake, ' + view.later.length + ' for other intakes.';
+                if (view.warning) status.textContent += ' ' + view.warning;
+                status.dataset.level = view.status === 'empty' || view.warning ? 'warning' : 'healthy';
             }
             if (summary) {
                 const counts = meter(view.counts);
-                summary.textContent = 'Verified against official pages. '
+                summary.textContent = 'Eligibility checked against official pages and reviewed evidence. '
                     + (counts
                         ? 'Counted: ' + counts + '. Closed, unresolved and ineligible rounds stay off this list.'
                         : 'Every listed requirement carries quoted official evidence.');
             }
-            setAlert(null, 'warning');
+            setAlert(view.warning || null, 'warning');
             view.open.forEach(item => listOpen.appendChild(card(item)));
             view.later.forEach(item => listLater.appendChild(card(item)));
         }
