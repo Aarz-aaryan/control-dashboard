@@ -6,6 +6,7 @@ test still proves every call the adapter makes.
 
 No test opens a session, reads a real mailbox, or commits a credential.
 """
+import contextlib
 import json
 import os
 import shutil
@@ -28,6 +29,7 @@ LATER = datetime(2026, 12, 26, 10, 15, tzinfo=timezone.utc)
 MARKED = "summer-2027-uk-lab"
 RECEIVED = "2026-12-26T08:00:00+00:00"
 LATER_STAMP = "2026-12-26T10:15:00+00:00"
+NOW_STAMP = "2026-12-26T09:00:00+00:00"
 THREAD = "https://mail.proton.me/u/0/all-mail/thread-1"
 PROSE = "We have received your application for the Summer Research Fellowship 2027."
 
@@ -244,17 +246,12 @@ class CursorTest(ProtonTestCase):
         with self.assertRaises(fellowships_mail_proton.ScanError):
             adapter.fetch_messages(since="yesterday")
 
-    def test_a_first_read_refuses_to_backfill_the_inbox(self):
+    def test_a_first_read_without_a_cursor_stops_the_scan(self):
         client, adapter = self.inbox([Summary("m-1", ARRIVED)])
         with self.assertRaises(fellowships_mail_proton.ScanError) as raised:
             adapter.fetch_messages(since=None)
-        self.assertIn("backfill", str(raised.exception))
+        self.assertIn("cursor", str(raised.exception))
         self.assertEqual(client.reads, [])
-
-    def test_a_backfill_read_walks_the_whole_label(self):
-        client, adapter = self.inbox([Summary("m-1", ARRIVED)], )
-        adapter = fellowships_mail_proton.ProtonInbox(client, backfill=True)
-        self.assertEqual([message["id"] for message in adapter.fetch_messages(since=None)], ["m-1"])
 
 
 class ScanLimitTest(ProtonTestCase):
@@ -303,13 +300,18 @@ class IntakeBoundaryTest(ProtonTestCase):
         self.assertEqual(self.checkpoint(), before)
         self.assertEqual(self.entry()["application"]["status"], "not_applied")
 
-    def test_an_empty_label_writes_no_checkpoint(self):
+    def test_an_unseeded_intake_stops_before_reading(self):
         client = FakeProton([])
-        report = fellowships_mail.run_intake(
-            fellowships_mail_proton.ProtonInbox(client, backfill=True),
-            data_dir=self.dir, now=NOW)
-        self.assertEqual(report["results"], [])
+        with self.assertRaises(fellowships_mail_proton.ScanError):
+            fellowships_mail.run_intake(
+                fellowships_mail_proton.ProtonInbox(client), data_dir=self.dir, now=NOW)
         self.assertFalse(os.path.exists(fellowships_mail.checkpoint_path(self.dir)))
+
+    def test_a_blank_anchor_message_is_still_rejected(self):
+        with self.assertRaises(ValueError):
+            fellowships_mail.seed_checkpoint(NOW.isoformat(), " ", self.dir)
+        with self.assertRaises(ValueError):
+            fellowships_mail.seed_checkpoint(" ", None, self.dir)
 
     def test_a_receipt_from_the_adapter_marks_the_application_applied(self):
         fellowships_mail.seed_checkpoint(EARLIER.isoformat(), "m-1", self.dir)
@@ -366,23 +368,58 @@ class CommandTest(ProtonTestCase):
         self.assertEqual(json.loads(out)["results"], [])
         self.assertEqual(self.checkpoint(), before)
 
-    def test_the_backfill_flag_reads_what_already_waited(self):
-        client = FakeProton([Summary("m-1", ARRIVED), Summary("m-0", EARLIER)])
-        code, out, err = self.run_cli(client, ["--backfill"])
+    def test_an_empty_first_poll_records_a_start_watermark(self):
+        client = FakeProton([])
+        code, out, err = self.run_cli(client)
+        self.assertEqual((code, err), (0, ""))
+        report = json.loads(out)
+        self.assertTrue(report["seeded"])
+        self.assertEqual(report["cursor"], NOW_STAMP)
+        self.assertEqual(report["results"], [])
+        self.assertEqual(self.checkpoint(), {"cursor": NOW_STAMP, "messages": {}})
+        self.assertEqual(fellowships_status.load_status(self.dir), {})
+
+    def test_the_first_arrival_after_an_empty_poll_is_read(self):
+        client = FakeProton([])
+        self.assertEqual(self.run_cli(client)[0], 0)
+        client.messages = [Summary("m-1", LATER)]
+        code, out, err = self.run_cli(client)
         self.assertEqual((code, err), (0, ""))
         report = json.loads(out)
         self.assertFalse(report["seeded"])
-        self.assertEqual([row["message_id"] for row in report["results"]], ["m-0", "m-1"])
-        self.assertEqual(sorted(client.reads), ["m-0", "m-1"])
+        self.assertEqual([row["message_id"] for row in report["results"]], ["m-1"])
+        self.assertEqual(report["results"][0]["outcome"], "applied")
+        self.assertEqual(self.checkpoint()["cursor"], LATER_STAMP)
+        self.assertEqual(self.entry()["application"]["status"], "applied")
+
+    def test_an_arrival_in_the_watermark_second_is_read(self):
+        client = FakeProton([])
+        self.assertEqual(self.run_cli(client)[0], 0)
+        client.messages = [Summary("m-1", NOW)]
+        code, out, _err = self.run_cli(client)
+        self.assertEqual(code, 0)
+        self.assertEqual([row["message_id"] for row in json.loads(out)["results"]], ["m-1"])
+
+    def test_the_global_backfill_option_is_gone(self):
+        client = FakeProton([Summary("m-1", ARRIVED)])
+        with contextlib.redirect_stderr(StringIO()):
+            with self.assertRaises(SystemExit) as raised:
+                self.run_cli(client, ["--backfill"])
+        self.assertEqual(raised.exception.code, 2)
+        with self.assertRaises(TypeError):
+            fellowships_mail_proton.ProtonInbox(client, backfill=True)
 
     def test_a_scan_that_fails_exits_without_touching_the_checkpoint(self):
-        client = FakeProton([Summary("m-1", ARRIVED)], unreadable=["m-1"])
-        code, out, err = self.run_cli(client, ["--backfill"])
+        fellowships_mail.seed_checkpoint(EARLIER.isoformat(), "m-1", self.dir)
+        before = self.checkpoint()
+        client = FakeProton([Summary("m-2", ARRIVED), Summary("m-1", EARLIER)],
+                            unreadable=["m-2"])
+        code, out, err = self.run_cli(client)
         self.assertEqual(code, 1)
         self.assertEqual(out, "")
-        self.assertIn("m-1", err)
+        self.assertIn("m-2", err)
         self.assertNotIn("Traceback", err)
-        self.assertFalse(os.path.exists(fellowships_mail.checkpoint_path(self.dir)))
+        self.assertEqual(self.checkpoint(), before)
 
     def test_the_label_and_session_come_from_the_environment(self):
         client = FakeProton([Summary("m-1", ARRIVED)])

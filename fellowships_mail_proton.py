@@ -4,8 +4,10 @@ ProtonLite is the installed API client. This module wraps one Proton label in a
 narrow read-only view: it lists summaries and reads bodies, and nothing else.
 The intake in :mod:`fellowships_mail` stays the only code that decides a status.
 
-The scan is new-only by default. The first run records the newest arrival as an
-anchor and reads nothing, so an old receipt cannot mark an application twice. A
+The scan is new-only. The first run records the newest arrival as an anchor and
+reads nothing, so an old receipt cannot mark an application twice. An empty label
+has no arrival to anchor, so that run records the poll's whole UTC second as a
+start watermark: an arrival in or after that second is read on the next run. A
 scan that cannot see the whole span it was asked for raises :class:`ScanError`,
 and the intake then leaves the cursor where it was.
 
@@ -59,6 +61,17 @@ def boundary(stamp):
     return moment.timestamp()
 
 
+def start_watermark(moment):
+    """Return the whole UTC second an empty-label run starts from.
+
+    The stamp is floored, never rounded up, so an arrival in that same second
+    comes back on the next scan and no message is lost at the boundary.
+    """
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).replace(microsecond=0).isoformat()
+
+
 def thread_link(summary):
     """Return the stable https link to a message thread, or None without one.
 
@@ -74,11 +87,10 @@ def thread_link(summary):
 class ProtonInbox:
     """One Proton label, seen through the two read calls the intake needs."""
 
-    def __init__(self, client, *, label=DEFAULT_LABEL, backfill=False,
+    def __init__(self, client, *, label=DEFAULT_LABEL,
                  page_limit=PAGE_LIMIT, page_cap=PAGE_CAP):
         self.client = client
         self.label = label
-        self.backfill = backfill
         self.page_limit = min(max(int(page_limit), 1), PAGE_LIMIT)
         self.page_cap = min(max(int(page_cap), 1), PAGE_CAP)
 
@@ -97,9 +109,8 @@ class ProtonInbox:
         second arrival in that second cannot be lost; the checkpoint drops the
         one it already handled.
         """
-        if since is None and not self.backfill:
-            raise ScanError(
-                "no checkpoint cursor yet; seed the checkpoint or run with --backfill")
+        if since is None:
+            raise ScanError("no checkpoint cursor yet; seed the checkpoint first")
         found = self._scan(boundary(since))
         rows = [self._message(summary) for summary in found]
         return sorted(rows, key=lambda row: (row["received_at"], row["id"]))
@@ -117,13 +128,11 @@ class ProtonInbox:
             found.extend(batch)
             if len(batch) < self.page_limit:
                 break
-            if since is not None and all(summary.time < since for summary in batch):
+            if all(summary.time < since for summary in batch):
                 break
         else:
             raise ScanError("Proton paging reached " + str(self.page_cap)
                             + " pages; the scan is incomplete")
-        if since is None:
-            return found
         return [summary for summary in found if summary.time >= since]
 
     def _message(self, summary):
@@ -160,8 +169,6 @@ def main(argv=None, *, open_client=None, now=None, out=None, err=None):
     parser.add_argument("--data-dir", help="the folder that holds source.json and status.json")
     parser.add_argument("--label", help="the Proton label to read (default: " + DEFAULT_LABEL + ")")
     parser.add_argument("--session", help="the ProtonLite session file to use")
-    parser.add_argument("--backfill", action="store_true",
-                        help="read mail that waited before the first run")
     args = parser.parse_args(argv)
 
     report = sys.stdout if out is None else out
@@ -171,17 +178,19 @@ def main(argv=None, *, open_client=None, now=None, out=None, err=None):
     label = args.label or os.environ.get(LABEL_ENV) or DEFAULT_LABEL
 
     try:
-        adapter = ProtonInbox(opener(session), label=label, backfill=args.backfill)
+        adapter = ProtonInbox(opener(session), label=label)
         checkpoint = fellowships_mail.load_checkpoint(args.data_dir)
-        if checkpoint["cursor"] is None and not args.backfill:
+        if checkpoint["cursor"] is None:
             anchor = adapter.newest()
-            if anchor is None:
-                document = {"seeded": False, "cursor": None, "results": []}
+            if anchor is not None:
+                fellowships_mail.seed_checkpoint(anchor[1], anchor[0], args.data_dir)
+                document = {"seeded": True, "cursor": anchor[1], "results": []}
                 json.dump(document, report, indent=2, sort_keys=True)
                 report.write("\n")
                 return 0
-            fellowships_mail.seed_checkpoint(anchor[1], anchor[0], args.data_dir)
-            document = {"seeded": True, "cursor": anchor[1], "results": []}
+            watermark = start_watermark(now or datetime.now(timezone.utc))
+            fellowships_mail.seed_checkpoint(watermark, None, args.data_dir)
+            document = {"seeded": True, "cursor": watermark, "results": []}
             json.dump(document, report, indent=2, sort_keys=True)
             report.write("\n")
             return 0

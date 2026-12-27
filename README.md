@@ -308,12 +308,19 @@ A matched receipt shows its link on the card. Only an `https` link is offered, a
 the anchor opens with `rel="noopener noreferrer"`. A broken `mail.json` raises and
 is left untouched, like a broken `status.json`.
 
+The link is built from the Proton conversation id alone, under
+`https://mail.proton.me/u/0/all-mail/`. The local Career Ops tooling holds no Proton
+link route to compare against, so no live check of that route was performed.
+
 ### The Proton adapter
 
 `fellowships_mail_proton.py` wraps one Proton label with the installed ProtonLite
 client and exposes only a list call and a read call. A scan is new-only: the first
 run records the newest arrival as an anchor and reads nothing, so mail that waited
-before the intake started is `skipped` and never moves a status. A message that
+before the intake started is `skipped` and never moves a status. An empty label has
+no arrival to anchor, so that run records the whole UTC second of the poll as a
+start watermark, and a message that arrives in or after that second is read on the
+next run. A start watermark never rounds up to the next second. A message that
 arrived in the same second as the cursor comes back again, so a second arrival in
 that second cannot be lost; the checkpoint drops the one it already handled.
 
@@ -324,10 +331,9 @@ The intake then leaves `mail.json` and every status untouched.
 Run one check:
 
 1. Open a Proton session once with ProtonLite, outside this repository.
-2. Seed the checkpoint with `--data-dir <folder>`. The first run reports
+2. Run the command once with `--data-dir <folder>`. The first run reports
    `"seeded": true` and changes no status.
 3. Run the same command again to read only new mail.
-4. Add `--backfill` to read the mail that already waited.
 
 ProtonLite lives in its own uv tool environment. A run must use that interpreter;
 `uv tool dir` prints the folder that holds it:

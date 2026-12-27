@@ -67,23 +67,27 @@ def load_checkpoint(data_dir=None):
         return _checkpoint(json.load(handle))
 
 
-def seed_checkpoint(cursor, message_id, data_dir=None):
-    """Start the checkpoint at one known arrival so the first run reads only new mail.
+def seed_checkpoint(cursor, message_id=None, data_dir=None):
+    """Start the checkpoint at one known point so the first run reads only new mail.
 
     The anchor message is recorded as skipped: it waited in the mailbox before the
-    intake started, so it must never move a status. Later runs read from the
-    cursor on. An existing cursor is never overwritten.
+    intake started, so it must never move a status. An empty label has no anchor
+    message, so it records the start watermark alone: the cursor is then a whole
+    UTC second, and an arrival in that same second still comes back next time.
+    Later runs read from the cursor on. An existing cursor is never overwritten.
     """
-    for value, complaint in ((cursor, "a checkpoint cursor must be a timestamp"),
-                             (message_id, "a checkpoint must name its anchor message")):
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(complaint)
+    if not isinstance(cursor, str) or not cursor.strip():
+        raise ValueError("a checkpoint cursor must be a timestamp")
+    if message_id is not None and (not isinstance(message_id, str) or not message_id.strip()):
+        raise ValueError("a checkpoint must name its anchor message")
     with _lock:
         current = load_checkpoint(data_dir)
         if current["cursor"] is not None:
             return current
-        seeded = {"cursor": cursor,
-                  "messages": {message_id: {"received_at": cursor, "outcome": "skipped"}}}
+        messages = {}
+        if message_id is not None:
+            messages[message_id] = {"received_at": cursor, "outcome": "skipped"}
+        seeded = {"cursor": cursor, "messages": messages}
         _write(checkpoint_path(data_dir), seeded)
         return seeded
 
