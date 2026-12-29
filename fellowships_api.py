@@ -9,6 +9,7 @@ import fellowships
 import fellowships_discovery
 import fellowships_mail
 import fellowships_mail_proton as proton
+import fellowships_nextcloud
 import fellowships_review
 import fellowships_status
 
@@ -45,6 +46,8 @@ def serve(handler, path):
 
 
 def serve_post(handler, path):
+    if path == STATUS_PATH and os.environ.get('FELLOWSHIPS_NEXTCLOUD_CONFIG'):
+        return _fail(handler, 409, "Edit application status in the Fellowships table in Nextcloud.")
     if path not in POST_PATHS:
         return _fail(handler, 404, "unknown Fellowships write")
     body = _body(handler)
@@ -152,6 +155,16 @@ def _payload(path=SHORTLIST_PATH):
         expires_at = now + ttl
         if path == SHORTLIST_PATH:
             payload = fellowships_review.attach_review(fellowships_status.attach_status(payload))
+            config = os.environ.get('FELLOWSHIPS_NEXTCLOUD_CONFIG')
+            if config:
+                try:
+                    tracker = fellowships_nextcloud.dashboard(config)
+                    explanations = {item['id']: item['score_explanation'] for item in _items(payload)}
+                    for row in tracker['rows']:
+                        row['Fit explanation'] = explanations.get(row[fellowships_nextcloud.KEY], '')
+                    payload['nextcloud'] = tracker
+                except (OSError, ValueError, KeyError, TypeError):
+                    payload['nextcloud'] = {'status': 'unavailable'}
             enabled = bool(_history_session())
             for item in _items(payload):
                 item["history_available"] = bool(item.pop("mail_history_subject")) and enabled

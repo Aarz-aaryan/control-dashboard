@@ -1,3 +1,4 @@
+(() => {
 'use strict';
 
 // Fellowships tab: turn the verified shortlist payload into a view model, then
@@ -110,8 +111,36 @@ function provenanceText(view) {
     return view.manual ? 'Set manually' + when + '.' : 'Set from ' + view.source + when + '.';
 }
 
+const trackerFilters = {
+    all: ['All', () => true],
+    ready: ['Ready to apply', row => row.Eligibility === 'Eligible' && row['Application status'] === 'Not applied'],
+    review: ['Needs review', row => row.Eligibility === 'Needs eligibility review' || Number(row['Mail needs review']) > 0],
+    applied: ['Applied', row => row['Application status'] === 'Applied' || replied(row)],
+    replied: ['Heard back', replied],
+    closed: ['Closed', row => row.Eligibility === 'Closed' || row.Eligibility === 'No longer verified'],
+};
+
+function replied(row) {
+    const reply = value => Boolean(value) && !['applied', 'not applied'].includes(value.toLowerCase());
+    return reply(row['Application status']) || reply(row['Mail status']);
+}
+
+function trackerView(rows, filter = 'all', query = '', sort = 'deadline') {
+    const needle = query.trim().toLowerCase();
+    const name = (a, b) => a.Program.localeCompare(b.Program);
+    const cutoff = row => {
+        const time = Date.parse(row.Deadline);
+        return Number.isFinite(time) ? time : Infinity;
+    };
+    const byDeadline = (a, b) => cutoff(a) - cutoff(b) || name(a, b);
+    const show = (trackerFilters[filter] || trackerFilters.all)[1];
+    const byFit = (a, b) => (Number(b.Fit) || 0) - (Number(a.Fit) || 0) || byDeadline(a, b);
+    return rows.filter(row => show(row) && (row.Program + ' ' + row.Intake).toLowerCase().includes(needle))
+        .sort(sort === 'program' ? name : sort === 'fit' ? byFit : byDeadline);
+}
+
 if (typeof module !== 'undefined') {
-    module.exports = {applicationView, provenanceText, shortlistView};
+    module.exports = {applicationView, provenanceText, shortlistView, trackerView};
 }
 
 if (typeof document !== 'undefined') {
@@ -412,6 +441,170 @@ if (typeof document !== 'undefined') {
                 + (item.retained ? ' Prior evidence retained at this run.' : ''))));
         }
 
+        const get = id => document.getElementById('fellowships-' + id);
+        const search = get('search');
+        const sort = get('sort');
+        const filters = get('filters');
+        const metrics = get('metrics');
+        const refresh = get('refresh');
+        const filterButtons = new Map();
+        const metricCards = new Map();
+        let selected = 'all';
+        let lastTracker = null;
+
+        const formatDeadline = value => {
+            if (!Number.isFinite(Date.parse(value))) return '—';
+            return new Intl.DateTimeFormat(undefined, value.includes('T')
+                ? {dateStyle: 'medium', timeStyle: 'short'}
+                : {dateStyle: 'medium', timeZone: 'UTC'}).format(new Date(value));
+        };
+        const tones = new Map([
+            ['Eligible', 'offer'], ['Needs eligibility review', 'review'], ['Date conflict', 'blocked'],
+            ['Applied', 'applied'], ['Heard back', 'other'], ['Interview', 'interview'],
+            ['Offer', 'offer'], ['Action needed', 'review'], ['Rejected', 'rejected'], ['Rejection', 'rejected'],
+        ]);
+        const pill = label => node('span', 'co-pill co-pill-' + (tones.get(label) || 'muted'), label || '—');
+        function external(text, url, style = 'co-chip-link') {
+            if (!url) return null;
+            const link = node('a', style, text);
+            link.href = url;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            return link;
+        }
+
+        function selectFilter(key) {
+            selected = key;
+            drawTrackerRows();
+        }
+
+        function initTracker() {
+            if (!filters || !metrics) return;
+            for (const [key, [label]] of Object.entries(trackerFilters)) {
+                const control = node('button', 'co-view-btn', label);
+                control.type = 'button';
+                const count = node('span', 'co-view-count');
+                control.append(count);
+                control.addEventListener('click', () => selectFilter(key));
+                filters.append(control);
+                filterButtons.set(key, {control, count});
+            }
+            for (const [key, label, hint] of [
+                ['all', 'Tracked intakes', 'All rows in Nextcloud'],
+                ['ready', 'Ready to apply', 'Eligible and not yet applied'],
+                ['review', 'Needs review', 'Eligibility or application mail'],
+                ['replied', 'Heard back', 'Recorded responses'],
+            ]) {
+                const card = node('button', 'co-metric-card');
+                card.type = 'button';
+                const value = node('span', 'co-metric-value', '—');
+                card.append(node('span', 'co-metric-label', label), value, node('span', 'co-metric-detail', hint));
+                card.addEventListener('click', () => selectFilter(key));
+                metrics.append(card);
+                metricCards.set(key, {control: card, count: value});
+            }
+            search?.addEventListener('input', drawTrackerRows);
+            sort?.addEventListener('change', drawTrackerRows);
+        }
+
+        function showTrackerDetail(item) {
+            const dialog = get('detail');
+            const body = get('detail-body');
+            if (!dialog || !body) return;
+            get('detail-title').textContent = item.Program;
+            const fields = node('dl', 'fellowship-detail-grid');
+            for (const [key, value] of [
+                ['Intake', item.Intake], ['Eligibility', item.Eligibility], ['Application', item['Application status']],
+                ['Mail status', item['Mail status']], ['Mail needs review', item['Mail needs review']],
+                ['Deadline (local time)', formatDeadline(item.Deadline)],
+                ['Published cutoff', item.Deadline?.includes('T') ? item.Deadline : ''],
+                ['Experience fit', item.Fit ? item.Fit + ' / 10' : 'Not scored'],
+            ]) {
+                if (!value) continue;
+                fields.append(node('dt', '', key), node('dd', '', value));
+            }
+            const actions = node('div', 'fellowship-detail-actions');
+            for (const link of [external('Official program page ↗', item['Official page']),
+                external('Open Fellowships in Nextcloud ↗', lastTracker?.url, 'co-ext-link')]) {
+                if (link) actions.append(link);
+            }
+            body.replaceChildren(fields,
+                node('p', 'fellowship-meta', item['Fit explanation'] || 'The score measures experience fit, not acceptance odds.'), actions);
+            if (!dialog.open) dialog.showModal();
+        }
+
+        function drawTrackerRows() {
+            const tbody = get('tracker-rows');
+            if (!tbody) return;
+            const ok = lastTracker?.status === 'ok';
+            const all = ok ? lastTracker.rows : [];
+            const shown = trackerView(all, selected, search?.value || '', sort?.value || 'deadline');
+            for (const [group, selectedClass] of [[filterButtons, 'active'], [metricCards, 'is-selected']]) {
+                for (const [key, {control, count}] of group) {
+                    count.textContent = ok ? all.filter(trackerFilters[key][1]).length : '—';
+                    control.classList.toggle(selectedClass, key === selected);
+                    control.setAttribute('aria-pressed', String(key === selected));
+                    control.disabled = !ok;
+                }
+            }
+            const focusedProgram = tbody.contains(document.activeElement) ? document.activeElement?.dataset.intake : null;
+            const focusTargets = new Map();
+            tbody.replaceChildren();
+            for (const item of shown) {
+                const row = node('tr');
+                const program = node('td');
+                const button = node('button', 'co-company-name fellowship-program', item.Program);
+                button.type = 'button';
+                button.dataset.intake = item['Intake ID'];
+                button.addEventListener('click', () => showTrackerDetail(item));
+                program.append(button, node('div', 'co-role-title', item.Intake || 'Intake not specified'));
+                focusTargets.set(item['Intake ID'], button);
+                const eligibility = node('td');
+                eligibility.append(pill(item.Eligibility));
+                const application = node('td');
+                application.append(pill(item['Application status']));
+                if (item['Mail status'] && item['Mail status'] !== item['Application status']) {
+                    application.append(node('div', 'co-role-title', 'Mail: ' + item['Mail status']));
+                }
+                if (Number(item['Mail needs review']) > 0) application.append(node('div', 'co-inline-note', item['Mail needs review'] + ' mail to review'));
+                const deadline = node('td', 'fellowship-deadline', formatDeadline(item.Deadline));
+                if (item.Deadline?.includes('T')) deadline.title = 'Official cutoff: ' + item.Deadline;
+                const score = Number(item.Fit);
+                const fit = node('td', 'co-fit-val ' + (score >= 8 ? 'co-fit-high' : score >= 5 ? 'co-fit-mid' : 'co-fit-low'), item.Fit || '—');
+                const links = node('td');
+                const official = external('Official ↗', item['Official page']);
+                if (official) links.append(official);
+                row.append(program, eligibility, application, deadline, fit, links);
+                tbody.append(row);
+            }
+            if (focusedProgram) focusTargets.get(focusedProgram)?.focus({preventScroll: true});
+            if (!shown.length) {
+                const row = node('tr');
+                const message = !ok ? 'Nextcloud rows are unavailable.' : !all.length
+                    ? 'No fellowships are in Nextcloud yet.' : 'No intakes match these filters.';
+                const cell = node('td', 'co-empty-cell', message);
+                cell.colSpan = 6;
+                row.append(cell);
+                tbody.append(row);
+            }
+            get('row-count').textContent = ok ? shown.length + ' of ' + all.length + ' intakes' : '—';
+        }
+
+        function renderNextcloud(tracker) {
+            const section = get('nextcloud');
+            const local = get('local');
+            const open = get('table-link');
+            if (!section || !local || !open) return false;
+            section.hidden = !tracker;
+            local.hidden = Boolean(tracker);
+            lastTracker = tracker;
+            if (!tracker) return false;
+            open.hidden = tracker.status !== 'ok' || !tracker.url;
+            if (!open.hidden) open.href = tracker.url;
+            drawTrackerRows();
+            return true;
+        }
+
         function render() {
             clearTimeout(cutoffTimer);
             renderVerification(failed ? null : data?.verification_progress);
@@ -419,6 +612,31 @@ if (typeof document !== 'undefined') {
             const view = shortlistView(data, now, failed);
             const status = document.getElementById('fellowships-status');
             const summary = document.getElementById('fellowships-summary');
+            const tracker = data?.nextcloud || (failed && lastTracker ? {status: 'unavailable'} : null);
+            const health = get('health');
+            const sync = get('sync');
+            const setHealth = level => {
+                if (health) health.className = 'co-health-banner is-' + level;
+            };
+            if (renderNextcloud(tracker)) {
+                const ok = tracker.status === 'ok';
+                const level = !ok ? 'error' : tracker.stale ? 'warning' : 'healthy';
+                const message = !ok ? 'Nextcloud is unavailable'
+                    : tracker.stale ? 'Automatic updates are overdue' : 'Connected to Nextcloud';
+                if (status) {
+                    status.textContent = message;
+                    status.dataset.level = level;
+                }
+                setHealth(!ok ? 'error' : tracker.stale ? 'warn' : 'ok');
+                if (summary) summary.textContent = !ok ? 'Try refreshing. No tracker rows are shown.'
+                    : tracker.stale ? 'Check eligibility on the official page before applying.'
+                    : 'Browse paid research placements. Edit status and notes in Nextcloud.';
+                if (sync) sync.textContent = tracker.published_at ? 'Synced ' + formatDeadline(tracker.published_at) : 'Sync time unavailable';
+                globalThis.window?.DashboardAlerts?.set?.('fellowships', 'source', level === 'healthy' ? null : message, level);
+                return;
+            }
+            if (sync) sync.textContent = 'Local shortlist';
+            setHealth(view.status === 'ok' ? 'ok' : view.status === 'empty' ? 'warn' : 'error');
             listOpen.replaceChildren();
             listLater.replaceChildren();
             const closed = failed || data?.status !== 'ok' ? []
@@ -463,6 +681,7 @@ if (typeof document !== 'undefined') {
         function load() {
             if (fetching) return;
             fetching = true;
+            if (refresh) refresh.disabled = true;
             fetch('/api/fellowships/shortlist', {cache: 'no-store', headers: {Accept: 'application/json'}})
                 .then(response => {
                     if (!response.ok) throw new Error('shortlist ' + response.status);
@@ -478,6 +697,7 @@ if (typeof document !== 'undefined') {
                 })
                 .then(() => {
                     fetching = false;
+                    if (refresh) refresh.disabled = false;
                     if (reload) {
                         reload = false;
                         load();
@@ -485,6 +705,8 @@ if (typeof document !== 'undefined') {
                 });
         }
 
+        initTracker();
+        refresh?.addEventListener('click', load);
         load();
         setInterval(load, REFRESH_MS);
         document.addEventListener('visibilitychange', () => {
@@ -492,3 +714,4 @@ if (typeof document !== 'undefined') {
         });
     })();
 }
+})();

@@ -538,15 +538,71 @@
     </div>
     <!-- 6. FELLOWSHIPS TAB -->
     <div class="panel" id="panel-fellowships">
-        <h2 class="panel-title">Fellowships</h2>
-        <p class="fellowship-lede">Paid research placements with quoted eligibility evidence. The 1-10 score explains experience fit only. It does not hide eligible entries.</p>
-        <p class="fellowship-status" id="fellowships-status" role="status" data-level="warning">Loading the verified shortlist…</p>
-        <p class="fellowship-summary" id="fellowships-summary"></p>
-        <details id="fellowships-verification" hidden>
+        <header class="fellowship-heading-bar">
+            <div>
+                <p class="fellowship-eyebrow">RESEARCH OPPORTUNITIES · APPLICATION TRACKER</p>
+                <h2 class="panel-title">Fellowships</h2>
+            </div>
+            <div class="fellowship-heading-actions">
+                <span id="fellowships-sync" class="co-pill co-pill-muted">Connecting…</span>
+                <button type="button" id="fellowships-refresh" class="co-ext-link">Refresh</button>
+            </div>
+        </header>
+        <section class="co-health-banner" id="fellowships-health" aria-label="Fellowships tracker status" role="status">
+            <div class="co-health-main">
+                <span class="co-health-dot" aria-hidden="true"></span>
+                <div>
+                    <div class="co-health-headline" id="fellowships-status" data-level="warning">Loading the verified shortlist…</div>
+                    <div class="co-health-subline" id="fellowships-summary"></div>
+                </div>
+            </div>
+        </section>
+        <div id="fellowships-nextcloud" hidden>
+            <div id="fellowships-metrics" class="co-metrics-grid" aria-label="Fellowship tracker totals"></div>
+            <section class="co-window-section" aria-labelledby="fellowships-window-title">
+                <header class="co-window-header">
+                    <div class="co-window-title-group">
+                        <span class="co-window-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+                        <h3 class="co-window-label" id="fellowships-window-title">Nextcloud · Fellowships</h3>
+                        <span class="co-pill co-pill-muted">Read-only</span>
+                    </div>
+                    <a id="fellowships-table-link" class="co-ext-link" target="_blank" rel="noopener noreferrer" hidden>Open Fellowships in Nextcloud ↗</a>
+                </header>
+                <div class="co-views-bar">
+                    <div id="fellowships-filters" class="co-view-pills" role="group" aria-label="Filter fellowships by status"></div>
+                </div>
+                <div class="co-toolbar">
+                    <div class="co-toolbar-left">
+                        <input type="search" class="co-search-input" id="fellowships-search" aria-label="Search programs and intakes" placeholder="Find a program or intake…" autocomplete="off">
+                        <select id="fellowships-sort" class="co-select" aria-label="Sort fellowships">
+                            <option value="deadline">Soonest deadline</option>
+                            <option value="fit">Highest fit</option>
+                            <option value="program">Program A–Z</option>
+                        </select>
+                    </div>
+                    <span class="co-toolbar-meta" id="fellowships-row-count" role="status"></span>
+                </div>
+                <p class="fellowship-meta fellowship-scroll-hint">Scroll sideways for deadlines, fit scores, and links.</p>
+                <div class="co-table-viewport" role="region" aria-label="Fellowships table" tabindex="0">
+                    <table class="co-table fellowship-table">
+                        <thead><tr><th scope="col">Program &amp; intake</th><th scope="col">Eligibility</th><th scope="col">Application</th><th scope="col">Deadline</th><th scope="col">Fit</th><th scope="col">Links</th></tr></thead>
+                        <tbody id="fellowships-tracker-rows"></tbody>
+                    </table>
+                </div>
+                <footer class="co-window-footer"><span>Select a program for details.</span><span>Edit status and notes in Nextcloud.</span></footer>
+            </section>
+            <dialog class="fellowship-dialog" id="fellowships-detail" aria-labelledby="fellowships-detail-title">
+                <form method="dialog" class="fellowship-dialog-close"><button type="submit" class="co-ext-link">Close</button></form>
+                <h3 id="fellowships-detail-title"></h3>
+                <div id="fellowships-detail-body"></div>
+            </dialog>
+        </div>
+        <details id="fellowships-verification" class="co-email-card fellowship-verification" hidden>
             <summary>Official verification progress</summary>
             <p class="fellowship-meta" id="fellowships-verification-run"></p>
             <ul id="fellowships-verification-outcomes"></ul>
         </details>
+        <div id="fellowships-local">
         <section aria-labelledby="fellowships-review-heading">
             <h3 class="fellowship-heading" id="fellowships-review-heading">Needs review</h3>
             <div class="fellowship-list" id="fellowships-review" aria-live="polite"></div>
@@ -557,6 +613,7 @@
         <div class="fellowship-list" id="fellowships-later"></div>
         <h3>Tracked closed intakes</h3>
         <div class="fellowship-list" id="fellowships-closed"></div>
+        </div>
     </div>
 </div> <!-- close content-panels -->
 
@@ -583,7 +640,7 @@
 <script src="js/stats.js"></script>
 <link rel="stylesheet" href="css/backup-health.css">
 <script src="js/backup-health.js?v=20261115"></script>
-<link rel="stylesheet" href="css/fellowships.css?v=20261227">
-<script src="js/fellowships.js?v=20261227-verification-progress"></script>
+<link rel="stylesheet" href="css/fellowships.css?v=tracker-ux-1">
+<script src="js/fellowships.js?v=tracker-ux-1"></script>
 </body>
 </html>

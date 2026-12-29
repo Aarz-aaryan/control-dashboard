@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 import fellowships
 import fellowships_classify
+import fellowships_nextcloud
 import fellowships_review
 import fellowships_status
 
@@ -241,8 +242,20 @@ def _handle(message, items, moment, data_dir, classifier=None, scope=None):
 
 def _visible_items(now, data_dir):
     """Return current and tracked closed entries used for sender matching."""
-    payload = fellowships_status.attach_status(
-        fellowships.load_shortlist(now=now, data_dir=data_dir), data_dir)
+    shortlist = fellowships.load_shortlist(now=now, data_dir=data_dir)
+    closed = list(shortlist['closed'])
+    payload = fellowships_status.attach_status(shortlist, data_dir)
+    config = os.environ.get('FELLOWSHIPS_NEXTCLOUD_CONFIG')
+    known_closed = {item['id'] for item in payload['closed']}
+    if config and any(item['id'] not in known_closed for item in closed):
+        _, _, rows = fellowships_nextcloud.Table(config).rows()
+        for item in closed:
+            if item['id'] in known_closed:
+                continue
+            _, cells = rows.get(item['id'], (None, {}))
+            state = str(cells.get(fellowships_nextcloud.MANUAL) or '').strip().lower()
+            if state in ('applied', 'heard back'):
+                payload['closed'].append(item)
     return payload["open"] + payload["later"] + payload["closed"]
 
 

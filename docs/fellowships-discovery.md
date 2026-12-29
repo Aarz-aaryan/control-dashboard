@@ -76,6 +76,25 @@ An explicit approval takes precedence for its lead, even when its evidence fails
 
 A prefix does not seed leads, authorize referrals, or supply evidence. Only leads with a stated season and year can use it. The same independent HTML checks apply, and an application URL must also be canonical and on the same host. Unsupported or incomplete evidence stays held. Use an explicit approval for a targeted fallback or the exact CERN posting. No approval file is required for allowlist-only verification.
 
+### Optional Nextcloud tracker
+
+Use a private Nextcloud table named `Fellowships`. Do not share the table. The publisher never writes to the Career Ops table.
+
+1. Create `~/.config/fellowships/nextcloud.json` with mode `0600`.
+2. Set `credentials_file` to a private file with `NC_URL`, `NC_USER`, and `NC_TOKEN`.
+3. Run `python3 fellowships_nextcloud.py provision` and record the table ID it prints.
+4. Set `table_id` in the configuration to that integer.
+5. Run `python3 fellowships_nextcloud.py sync` under the dashboard account.
+6. Schedule that command every five minutes. Run it independently of discovery and Proton polling.
+7. Set `FELLOWSHIPS_NEXTCLOUD_CONFIG` to the absolute configuration path for the dashboard and Proton services.
+8. Run `python3 fellowships_nextcloud.py check` to confirm that the table can be read.
+
+Use HTTPS. For an existing Nextcloud service on a literal Tailscale IPv4 address, set `allow_tailscale_http` to `true` explicitly. The client does not follow redirects.
+
+Edit only **Application status** and **Notes** in Nextcloud. A valid manual status takes precedence over the separate **Mail status** column. Leave the manual status blank to show the detected mail status. A mail review count does not change application status.
+
+The dashboard is read-only in Nextcloud mode. It does not return table notes. The publisher does not send the profile, email bodies, email IDs, or mailbox links to Nextcloud. It keeps prior rows and marks them unverified if they no longer qualify for publication. The dashboard warns if automatic updates are more than 20 minutes overdue.
+
 ### CERN Openlab 2027: exact HTML approval
 
 This adapter covers only CERN's Openlab Summer Student Programme 2027 employer posting on SmartRecruiters. It does not cover other CERN programmes or years.

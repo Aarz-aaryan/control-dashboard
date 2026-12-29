@@ -1,40 +1,4 @@
-/* Fellowships tab: verified shortlist. State is carried by data-level. */
-#panel-fellowships .fellowship-lede {
-    max-width: 70ch;
-    margin: 0 0 14px;
-    font-size: .9rem;
-    line-height: 1.6;
-    color: var(--text-muted);
-}
-
-#fellowships-status {
-    margin: 0 0 8px;
-    padding: 12px 16px;
-    border: 1px solid var(--gold);
-    border-left: 4px solid var(--gold);
-    border-radius: 10px;
-    background: var(--gold-muted);
-    color: var(--text-main);
-    font-size: .9rem;
-    overflow-wrap: anywhere;
-}
-
-#fellowships-status[data-level="healthy"] {
-    border-color: var(--sage);
-    background: rgba(106, 158, 143, .1);
-}
-
-#fellowships-status[data-level="error"] {
-    border-color: var(--terracotta);
-    background: rgba(196, 106, 82, .15);
-}
-
-#fellowships-summary {
-    margin: 0 0 18px;
-    font-size: .8rem;
-    color: var(--text-muted);
-}
-
+/* Fellowships verified shortlist and Nextcloud tracker. */
 #panel-fellowships .fellowship-heading {
     margin: 0 0 10px;
     font-size: .8rem;
@@ -170,4 +134,135 @@
     margin-top: 4px;
     font-size: .7rem;
     color: var(--sky);
+}
+
+#panel-fellowships [hidden] { display: none; }
+
+#panel-fellowships .fellowship-heading-bar,
+#panel-fellowships .fellowship-heading-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+#panel-fellowships .fellowship-heading-bar { margin-bottom: 18px; }
+#panel-fellowships .fellowship-heading-bar .panel-title { margin: 0; }
+#panel-fellowships .fellowship-eyebrow {
+    margin: 0 0 4px;
+    color: var(--sky, #6fd0ff);
+    font-size: .72rem;
+    font-weight: 700;
+    letter-spacing: .1em;
+}
+
+#panel-fellowships .co-metric-card { min-width: 0; }
+#panel-fellowships .co-window-label { margin: 0; }
+#panel-fellowships .co-window-title-group .co-pill { font-size: .67rem; }
+#panel-fellowships .co-search-input { width: min(320px, 100%); }
+#panel-fellowships .co-view-count { margin-inline-start: 5px; }
+#panel-fellowships .co-table-viewport { overflow: auto; }
+#panel-fellowships .fellowship-table { min-width: 690px; }
+#panel-fellowships .fellowship-table th:nth-child(1) { width: 33%; }
+#panel-fellowships .fellowship-table th:nth-child(2) { width: 18%; }
+#panel-fellowships .fellowship-table th:nth-child(3) { width: 16%; }
+#panel-fellowships .fellowship-table th:nth-child(4) { width: 18%; }
+#panel-fellowships .fellowship-table th:nth-child(5) { width: 5%; }
+#panel-fellowships .fellowship-table th:nth-child(6) { width: 10%; }
+#panel-fellowships .fellowship-table tbody tr { cursor: default; }
+#panel-fellowships .fellowship-table td:nth-child(3) .co-role-title { margin-top: 4px; }
+#panel-fellowships .fellowship-program {
+    display: block;
+    text-align: left;
+    border: 0;
+    padding: 0;
+    background: none;
+    white-space: normal;
+    cursor: pointer;
+}
+#panel-fellowships .fellowship-program:hover { color: var(--sky); text-decoration: underline; }
+#panel-fellowships .fellowship-deadline { font-size: .78rem; }
+#panel-fellowships .fellowship-verification { margin-bottom: 14px; }
+#panel-fellowships .fellowship-verification summary { cursor: pointer; }
+#panel-fellowships .fellowship-scroll-hint { display: none; }
+#panel-fellowships :is(button, a, input, select, [tabindex]):focus-visible {
+    outline: 2px solid var(--sky, #6fd0ff);
+    outline-offset: 2px;
+}
+
+#panel-fellowships .fellowship-dialog {
+    width: min(530px, calc(100% - 32px));
+    max-height: 85vh;
+    overflow: auto;
+    padding: 22px;
+    border: 1px solid rgba(111, 208, 255, .32);
+    border-radius: 18px;
+    background: #101b2e;
+    color: var(--text-main, #f1f5fd);
+}
+#panel-fellowships .fellowship-dialog::backdrop { background: rgba(2, 7, 17, .78); }
+#panel-fellowships .fellowship-dialog-close { display: flex; justify-content: flex-end; }
+#panel-fellowships .fellowship-detail-grid {
+    display: grid;
+    grid-template-columns: minmax(95px, .7fr) minmax(0, 1.3fr);
+    gap: 10px 14px;
+    margin: 16px 0;
+    font-size: .86rem;
+}
+#panel-fellowships .fellowship-detail-grid dt { color: var(--text-muted); }
+#panel-fellowships .fellowship-detail-grid dd { margin: 0; }
+#panel-fellowships .fellowship-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+
+@media (max-width: 640px) {
+    #panel-fellowships .co-metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #panel-fellowships .co-metric-card { padding: 10px 12px; }
+    #panel-fellowships .co-metric-detail { display: none; }
+    #panel-fellowships .co-metric-value { margin-top: 2px; }
+    #panel-fellowships .co-toolbar-left { width: 100%; }
+    #panel-fellowships .fellowship-scroll-hint { display: inline; }
+    #panel-fellowships .co-search-input { flex: 1 1 160px; min-width: 0; }
+}
+
+/* Standalone dashboard checkouts do not always include career-ops.css.
+   Prefer the shared, unlayered Career Ops rules when that sheet is loaded. */
+@layer fellowship-fallback {
+    #panel-fellowships .co-health-banner, #panel-fellowships .co-window-section,
+    #panel-fellowships .co-metric-card, #panel-fellowships .co-email-card {
+        background: #0e182a;
+        border: 1px solid rgba(255, 255, 255, .14);
+        border-radius: 16px;
+        padding: 14px;
+        margin-bottom: 14px;
+    }
+    #panel-fellowships .co-health-banner.is-ok { border-color: rgba(52, 211, 153, .4); }
+    #panel-fellowships .co-health-banner.is-error { border-color: rgba(248, 113, 113, .4); }
+    #panel-fellowships .co-health-headline { font-weight: 650; }
+    #panel-fellowships .co-health-subline, #panel-fellowships .co-metric-detail { font-size: .76rem; color: var(--text-muted); }
+    #panel-fellowships .co-metrics-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    #panel-fellowships .co-metric-card { display: grid; text-align: start; gap: 4px; color: inherit; }
+    #panel-fellowships .co-metric-value { color: var(--sky); font: 700 1.7rem var(--font-mono, monospace); }
+    #panel-fellowships .co-metric-label { font-size: .72rem; text-transform: uppercase; }
+    #panel-fellowships .is-selected, #panel-fellowships .active { border-color: var(--sky); }
+    #panel-fellowships :is(.co-window-header, .co-window-title-group, .co-view-pills, .co-toolbar, .co-toolbar-left, .co-window-footer) {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 10px;
+    }
+    #panel-fellowships :is(.co-window-header, .co-toolbar, .co-window-footer) { justify-content: space-between; }
+    #panel-fellowships .co-window-footer { margin: 10px 0 0; color: var(--text-muted); font-size: .73rem; }
+    #panel-fellowships :is(.co-pill, .co-ext-link, .co-view-btn, .co-chip-link, .co-search-input, .co-select) {
+        border: 1px solid rgba(111, 208, 255, .24);
+        border-radius: 12px;
+        background: #142137;
+        color: var(--text-main, #f1f5fd);
+        padding: 5px 9px;
+        font-size: .75rem;
+    }
+    #panel-fellowships .co-table { width: 100%; border-collapse: collapse; background: #0a1324; text-align: left; }
+    #panel-fellowships .co-table :is(th, td) { padding: 10px; border-bottom: 1px solid rgba(255,255,255,.08); font-size: .8rem; }
+    #panel-fellowships .co-company-name { color: var(--text-main); font-weight: 650; }
+    #panel-fellowships .co-role-title { color: var(--text-muted); font-size: .76rem; }
 }
